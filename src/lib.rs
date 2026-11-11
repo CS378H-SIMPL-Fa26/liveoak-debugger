@@ -4,5 +4,6 @@
 //! thin front end that drives it either interactively or from a command script.
 
 pub mod command;
+pub mod engine;
 pub mod process;
 pub mod transcript;
