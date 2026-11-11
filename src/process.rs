@@ -3,6 +3,8 @@
 //! The engine only ever talks to a debuggee through [`Process`], so it runs
 //! unchanged against a live ptrace-backed child or a scripted mock.
 
+pub mod ptrace;
+
 use nix::sys::signal::Signal;
 
 pub use nix::Result;
