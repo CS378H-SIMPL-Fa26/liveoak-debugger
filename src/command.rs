@@ -1,0 +1,61 @@
+//! The subset of gdb commands that command scripts and the prompt accept.
+
+/// One debugger command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `run`
+    Run,
+    /// `continue`
+    Continue,
+    /// `break <location>`
+    Break(Location),
+    /// `delete <n>`: removes breakpoint or watchpoint `n`.
+    Delete(u32),
+    /// `stepi`
+    StepInstruction,
+    /// `step`
+    Step,
+    /// `next`
+    Next,
+    /// `backtrace`
+    Backtrace,
+    /// `info locals`
+    InfoLocals,
+    /// `print <expr>`
+    Print(Expr),
+    /// `x/1dw <expr>`
+    Examine(Expr),
+    /// `set var <lvalue> = <value>`
+    SetVar { lvalue: Expr, value: Expr },
+    /// `watch <expr>`
+    Watch(Expr),
+}
+
+/// Where a breakpoint goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Location {
+    /// `break <function>`
+    Function(String),
+    /// `break <file>:<line>`
+    Line { file: String, line: u32 },
+    /// `break *<address>`
+    Address(u64),
+}
+
+/// An expression naming a value in the debuggee.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expr {
+    /// A local or parameter name, or `this`.
+    Name(String),
+    /// `<expr>.<field>`
+    Field(Box<Expr>, String),
+    /// A register such as `$rax`, stored without the `$`.
+    Register(String),
+    /// An integer literal.
+    Int(i64),
+    /// `true` or `false`.
+    Bool(bool),
+    /// `*(int*)((char*)<base> + <offset>)`, or `*(int*)<base>` with offset 0:
+    /// the 32-bit int at a byte offset from an address.
+    IntAt { base: Box<Expr>, offset: i64 },
+}

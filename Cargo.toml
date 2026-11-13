@@ -4,3 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+gimli = { version = "0.34.0", default-features = false, features = ["read-all"] }
+nix = { version = "0.31.3", features = ["ptrace", "personality", "signal"] }
+object = "0.41.0"
+rustyline = "19.0.0"
+thiserror = "2.0.21"
