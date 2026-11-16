@@ -73,3 +73,109 @@ pub enum Event {
     /// `Debuggee exited with code D`
     Exited(i32),
 }
+
+use std::fmt;
+use std::io::{self, Write};
+
+impl fmt::Display for SourceLoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file.rsplit('/').next().unwrap_or(&self.file);
+        write!(f, "{file}:{}", self.line)
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(n) => write!(f, "{n}"),
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Null => f.write_str("null"),
+            Self::Str(s) => {
+                f.write_str("\"")?;
+                for c in s.chars() {
+                    match c {
+                        '"' => f.write_str("\\\"")?,
+                        '\\' => f.write_str("\\\\")?,
+                        '\n' => f.write_str("\\n")?,
+                        '\r' => f.write_str("\\r")?,
+                        '\t' => f.write_str("\\t")?,
+                        '\0' => f.write_str("\\0")?,
+                        _ => write!(f, "{c}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
+            Self::Ref { class } => write!(f, "{class}@<heap>"),
+            Self::Object { class, fields } => {
+                write!(f, "{class}@<heap> (")?;
+                for (i, (name, value)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{name} = ")?;
+                    match value {
+                        Self::Object { class, .. } | Self::Ref { class } => {
+                            write!(f, "{class}@<heap>")?
+                        }
+                        _ => write!(f, "{value}")?,
+                    }
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}
+
+/// Render one event using the assignment's common transcript grammar.
+/// This function never reads the debuggee or changes debugger state.
+pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
+    match event {
+        Event::BreakpointSet { n, loc, function } => {
+            writeln!(out, "Breakpoint {n} at {loc} ({function})")
+        }
+        Event::WatchpointSet { n, expr } => writeln!(out, "Hardware watchpoint {n}: {expr}"),
+        Event::BreakpointHit { n, loc } => writeln!(out, "Hit breakpoint {n}: {loc}"),
+        Event::WatchpointHit {
+            n,
+            expr,
+            loc,
+            old,
+            new,
+        } => {
+            writeln!(out, "Hit watchpoint {n}: {expr} at {loc}")?;
+            writeln!(out, "Old value = {old}")?;
+            writeln!(out, "New value = {new}")
+        }
+        Event::Stopped(loc) => writeln!(out, "Stopped: {loc}"),
+        Event::Backtrace(frames) => {
+            for frame in frames {
+                write!(out, "#{}   {} (", frame.index, frame.function)?;
+                for (i, (name, value)) in frame.args.iter().enumerate() {
+                    if i > 0 {
+                        write!(out, ", ")?;
+                    }
+                    write!(out, "{name}=")?;
+                    match value {
+                        Value::Object { .. } | Value::Ref { .. } | Value::Str(_) => {
+                            write!(out, "<heap>")?
+                        }
+                        _ => write!(out, "{value}")?,
+                    }
+                }
+                writeln!(out, ") at {}", frame.loc)?;
+            }
+            Ok(())
+        }
+        Event::Value { expr, value } => writeln!(out, "{expr} = {value}"),
+        Event::Locals(locals) => {
+            if locals.is_empty() {
+                writeln!(out, "No locals.")?;
+            }
+            for (name, value) in locals {
+                writeln!(out, "{name} = {value}")?;
+            }
+            Ok(())
+        }
+        Event::Exited(code) => writeln!(out, "Debuggee exited with code {code}"),
+    }
+}

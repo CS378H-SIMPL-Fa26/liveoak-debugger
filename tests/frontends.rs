@@ -1,5 +1,13 @@
 use liveoak_debugger::command::{Command, Expr, Location};
 use liveoak_debugger::parser::{parse_command, parse_expression};
+use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
+
+fn loc(line: u32) -> SourceLoc {
+    SourceLoc {
+        file: "test_18.lo".into(),
+        line,
+    }
+}
 
 #[test]
 fn parses_every_graded_command_form() {
@@ -130,4 +138,73 @@ fn rejects_malformed_commands_and_expressions_without_panicking() {
     }
     let deeply_nested = format!("{}c{}", "(".repeat(100), ")".repeat(100));
     assert!(parse_expression(&deeply_nested).is_err());
+}
+
+#[test]
+fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
+    let object = Value::Object {
+        class: "Node".into(),
+        fields: vec![
+            ("flag".into(), Value::Bool(true)),
+            (
+                "child".into(),
+                Value::Object {
+                    class: "Leaf".into(),
+                    fields: vec![("hidden".into(), Value::Int(2))],
+                },
+            ),
+        ],
+    };
+    let events = [
+        Event::WatchpointSet {
+            n: 2,
+            expr: "this.flag".into(),
+        },
+        Event::WatchpointHit {
+            n: 2,
+            expr: "this.flag".into(),
+            loc: loc(9),
+            old: Value::Bool(false),
+            new: Value::Bool(true),
+        },
+        Event::Locals(vec![]),
+        Event::Locals(vec![
+            ("n".into(), object.clone()),
+            ("s".into(), Value::Str("a\"b\n\\".into())),
+        ]),
+        Event::Backtrace(vec![Frame {
+            index: 0,
+            function: "f".into(),
+            args: vec![
+                ("x".into(), Value::Int(-2)),
+                ("n".into(), object),
+                ("s".into(), Value::Str("hi".into())),
+                ("z".into(), Value::Null),
+            ],
+            loc: SourceLoc {
+                file: "/tmp/a.lo".into(),
+                line: 3,
+            },
+        }]),
+        Event::Value {
+            expr: "$rax".into(),
+            value: Value::Int(-1),
+        },
+    ];
+    let mut out = Vec::new();
+    for event in events {
+        write_event(&mut out, &event).unwrap();
+    }
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        concat!(
+            "Hardware watchpoint 2: this.flag\n",
+            "Hit watchpoint 2: this.flag at test_18.lo:9\nOld value = false\nNew value = true\n",
+            "No locals.\n",
+            "n = Node@<heap> (flag = true, child = Leaf@<heap>)\n",
+            "s = \"a\\\"b\\n\\\\\"\n",
+            "#0   f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
+            "$rax = -1\n"
+        )
+    );
 }
