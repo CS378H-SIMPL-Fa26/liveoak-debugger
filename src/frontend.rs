@@ -16,13 +16,14 @@ pub const HELP: &str = "Commands:
   run                         Begin execution
   continue                    Resume execution
   break <function|file:line|*address>
+                              Set a breakpoint
   delete <n>                  Remove a breakpoint or watchpoint
   stepi | step | next         Step an instruction, into a line, or over a line
   backtrace                   Show LO frames
   info locals                 Show local values
   print <expr>                Print a typed value
   x/1dw <expr>                Examine a signed 32-bit integer
-  set var <lvalue> = <value>   Write a value
+  set var <lvalue> = <value>  Write a value
   watch <expr>                Set a hardware watchpoint
   help                        Show this help
   quit | exit                 Leave the debugger

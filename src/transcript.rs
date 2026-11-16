@@ -3,6 +3,9 @@
 //! The engine returns these as data; turning them into exact transcript text
 //! is the printer's job, so the byte-for-byte format lives in one place.
 
+use std::fmt;
+use std::io::{self, Write};
+
 /// A source position, with the file as its base name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceLoc {
@@ -74,9 +77,6 @@ pub enum Event {
     /// `Debuggee exited with code D`
     Exited(i32),
 }
-
-use std::fmt;
-use std::io::{self, Write};
 
 impl fmt::Display for SourceLoc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
