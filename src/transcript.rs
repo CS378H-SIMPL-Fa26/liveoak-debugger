@@ -20,7 +20,8 @@ pub enum Value {
     Str(String),
     /// A null reference.
     Null,
-    /// An object with its dynamic class and fields.
+    /// An object with its dynamic class and fields. A field that holds an
+    /// object is a [`Value::Ref`], never a nested `Object`.
     Object {
         class: String,
         fields: Vec<(String, Value)>,
@@ -112,13 +113,7 @@ impl fmt::Display for Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{name} = ")?;
-                    match value {
-                        Self::Object { class, .. } | Self::Ref { class } => {
-                            write!(f, "{class}@<heap>")?
-                        }
-                        _ => write!(f, "{value}")?,
-                    }
+                    write!(f, "{name} = {value}")?;
                 }
                 f.write_str(")")
             }

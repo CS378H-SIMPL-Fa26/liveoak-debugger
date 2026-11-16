@@ -351,9 +351,8 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             ("flag".into(), Value::Bool(true)),
             (
                 "child".into(),
-                Value::Object {
+                Value::Ref {
                     class: "Leaf".into(),
-                    fields: vec![("hidden".into(), Value::Int(2))],
                 },
             ),
         ],
