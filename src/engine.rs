@@ -18,8 +18,8 @@ impl<P: Process> Engine<P> {
     }
 
     /// Executes one command and returns what it reports, in order.
-    pub fn execute(&mut self, _command: &Command) -> Result<Vec<Event>> {
-        // Keep the frontend usable while this backend operation is unimplemented.
-        Err(nix::errno::Errno::ENOSYS)
+    #[expect(unused_variables, reason = "commands are not implemented yet")]
+    pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
+        todo!()
     }
 }
