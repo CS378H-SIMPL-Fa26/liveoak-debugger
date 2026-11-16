@@ -201,7 +201,7 @@ fn batch_reproduces_the_spec_example_byte_for_byte() {
         concat!(
             "Breakpoint 1 at test_18.lo:19 (main)\n",
             "Hit breakpoint 1: test_18.lo:19\n",
-            "#0   main () at test_18.lo:19\n",
+            "#0  main () at test_18.lo:19\n",
             "c = null\n",
             "Stopped: test_18.lo:20\n",
             "c = circle@<heap> (radius = 4)\n",
@@ -344,20 +344,28 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             ("n".into(), object.clone()),
             ("s".into(), Value::Str("a\"b\n\\".into())),
         ]),
-        Event::Backtrace(vec![Frame {
-            index: 0,
-            function: "f".into(),
-            args: vec![
-                ("x".into(), Value::Int(-2)),
-                ("n".into(), object),
-                ("s".into(), Value::Str("hi".into())),
-                ("z".into(), Value::Null),
-            ],
-            loc: SourceLoc {
-                file: "/tmp/a.lo".into(),
-                line: 3,
+        Event::Backtrace(vec![
+            Frame {
+                index: 0,
+                function: "f".into(),
+                args: vec![
+                    ("x".into(), Value::Int(-2)),
+                    ("n".into(), object),
+                    ("s".into(), Value::Str("hi".into())),
+                    ("z".into(), Value::Null),
+                ],
+                loc: SourceLoc {
+                    file: "/tmp/a.lo".into(),
+                    line: 3,
+                },
             },
-        }]),
+            Frame {
+                index: 10,
+                function: "main".into(),
+                args: vec![],
+                loc: loc(9),
+            },
+        ]),
         Event::Value {
             expr: "$rax".into(),
             value: Value::Int(-1),
@@ -375,7 +383,8 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             "No locals.\n",
             "n = Node@<heap> (flag = true, child = Leaf@<heap>)\n",
             "s = \"a\\\"b\\n\\\\\"\n",
-            "#0   f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
+            "#0  f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
+            "#10 main () at test_18.lo:9\n",
             "$rax = -1\n"
         )
     );

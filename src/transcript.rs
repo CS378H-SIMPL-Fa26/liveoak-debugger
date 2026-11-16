@@ -149,7 +149,7 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
         Event::Stopped(loc) => writeln!(out, "Stopped: {loc}"),
         Event::Backtrace(frames) => {
             for frame in frames {
-                write!(out, "#{}   {} (", frame.index, frame.function)?;
+                write!(out, "#{:<2} {} (", frame.index, frame.function)?;
                 for (i, (name, value)) in frame.args.iter().enumerate() {
                     if i > 0 {
                         write!(out, ", ")?;
