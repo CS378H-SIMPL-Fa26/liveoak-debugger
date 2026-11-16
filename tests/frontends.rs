@@ -1,6 +1,11 @@
+use std::collections::VecDeque;
+use std::io::{self, Cursor};
+
 use liveoak_debugger::command::{Command, Expr, Location};
+use liveoak_debugger::frontend::{Executor, LineReader, PROMPT, run_batch, run_repl};
 use liveoak_debugger::parser::{parse_command, parse_expression};
 use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
+use rustyline::error::ReadlineError;
 
 fn loc(line: u32) -> SourceLoc {
     SourceLoc {
@@ -140,6 +145,173 @@ fn rejects_malformed_commands_and_expressions_without_panicking() {
     assert!(parse_expression(&deeply_nested).is_err());
 }
 
+struct FakeExecutor {
+    responses: VecDeque<Result<Vec<Event>, &'static str>>,
+    commands: Vec<Command>,
+}
+impl FakeExecutor {
+    fn new(responses: impl IntoIterator<Item = Result<Vec<Event>, &'static str>>) -> Self {
+        Self {
+            responses: responses.into_iter().collect(),
+            commands: Vec::new(),
+        }
+    }
+}
+impl Executor for FakeExecutor {
+    type Error = &'static str;
+    fn execute(&mut self, command: &Command) -> Result<Vec<Event>, Self::Error> {
+        self.commands.push(command.clone());
+        self.responses.pop_front().expect("unexpected backend call")
+    }
+}
+
+#[test]
+fn batch_reproduces_the_spec_example_byte_for_byte() {
+    let mut engine = FakeExecutor::new([
+        Ok(vec![Event::BreakpointSet {
+            n: 1,
+            loc: loc(19),
+            function: "main".into(),
+        }]),
+        Ok(vec![Event::BreakpointHit { n: 1, loc: loc(19) }]),
+        Ok(vec![Event::Backtrace(vec![Frame {
+            index: 0,
+            function: "main".into(),
+            args: vec![],
+            loc: loc(19),
+        }])]),
+        Ok(vec![Event::Value {
+            expr: "c".into(),
+            value: Value::Null,
+        }]),
+        Ok(vec![Event::Stopped(loc(20))]),
+        Ok(vec![Event::Value {
+            expr: "c".into(),
+            value: Value::Object {
+                class: "circle".into(),
+                fields: vec![("radius".into(), Value::Int(4))],
+            },
+        }]),
+        Ok(vec![Event::Exited(48)]),
+    ]);
+    let mut out = Vec::new();
+    run_batch(Cursor::new("# example\n\nbreak test_18.lo:19\r\nrun\nbacktrace\nprint c\nnext\nprint c\ncontinue\n"), &mut engine, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        concat!(
+            "Breakpoint 1 at test_18.lo:19 (main)\n",
+            "Hit breakpoint 1: test_18.lo:19\n",
+            "#0   main () at test_18.lo:19\n",
+            "c = null\n",
+            "Stopped: test_18.lo:20\n",
+            "c = circle@<heap> (radius = 4)\n",
+            "Debuggee exited with code 48\n"
+        )
+    );
+    assert!(engine.responses.is_empty());
+}
+
+#[test]
+fn silent_commands_and_multiple_events_use_only_engine_output() {
+    let mut engine = FakeExecutor::new([
+        Ok(vec![]),
+        Ok(vec![]),
+        Ok(vec![Event::Stopped(loc(2)), Event::Exited(0)]),
+    ]);
+    let mut out = Vec::new();
+    run_batch(
+        Cursor::new("delete 1\nset var x = 3\ncontinue\n"),
+        &mut engine,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out, b"Stopped: test_18.lo:2\nDebuggee exited with code 0\n");
+}
+
+#[test]
+fn batch_stops_on_parse_or_engine_errors_with_original_line_numbers() {
+    let mut engine = FakeExecutor::new([]);
+    let mut out = Vec::new();
+    let err = run_batch(
+        Cursor::new("# comment\n\nnot-a-command\nrun\n"),
+        &mut engine,
+        &mut out,
+    )
+    .unwrap_err();
+    assert_eq!(err.line, 3);
+    assert!(engine.commands.is_empty());
+    assert!(out.is_empty());
+    let mut engine = FakeExecutor::new([Err("unknown variable")]);
+    let err = run_batch(Cursor::new("print c\ncontinue\n"), &mut engine, &mut out).unwrap_err();
+    assert_eq!(err.to_string(), "line 1: unknown variable");
+    assert_eq!(engine.commands.len(), 1);
+    assert!(out.is_empty());
+}
+
+struct ScriptedReader {
+    lines: VecDeque<Result<String, ReadlineError>>,
+    prompts: Vec<String>,
+}
+impl LineReader for ScriptedReader {
+    fn read_line(&mut self, prompt: &str) -> Result<String, ReadlineError> {
+        self.prompts.push(prompt.to_owned());
+        self.lines.pop_front().unwrap_or(Err(ReadlineError::Eof))
+    }
+}
+
+#[test]
+fn repl_recovers_from_syntax_and_backend_errors_and_handles_help_interrupt_and_quit() {
+    let mut reader = ScriptedReader {
+        lines: [
+            Ok("help".into()),
+            Ok("bad".into()),
+            Ok("print c".into()),
+            Err(ReadlineError::Interrupted),
+            Ok("next".into()),
+            Ok("quit".into()),
+            Ok("run".into()),
+        ]
+        .into(),
+        prompts: vec![],
+    };
+    let mut engine =
+        FakeExecutor::new([Err("unknown variable"), Ok(vec![Event::Stopped(loc(20))])]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    run_repl(&mut reader, &mut engine, &mut out, &mut err).unwrap();
+    let output = String::from_utf8(out).unwrap();
+    assert!(output.starts_with("Commands:\n"));
+    assert!(output.ends_with("\nStopped: test_18.lo:20\n"));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "error: unknown command; use help for supported commands\nerror: unknown variable\n"
+    );
+    assert_eq!(reader.prompts, vec![PROMPT; 6]);
+    assert_eq!(engine.commands.len(), 2);
+    assert_eq!(reader.lines.len(), 1);
+}
+
+#[test]
+fn repl_and_batch_produce_identical_transcripts_for_identical_commands() {
+    let responses = [Ok(vec![Event::Stopped(loc(2))]), Ok(vec![Event::Exited(7)])];
+    let mut batch_engine = FakeExecutor::new(responses.clone());
+    let mut repl_engine = FakeExecutor::new(responses);
+    let mut reader = ScriptedReader {
+        lines: [Ok("step".into()), Ok("continue".into())].into(),
+        prompts: vec![],
+    };
+    let (mut batch, mut repl, mut diagnostics) = (Vec::new(), Vec::new(), Vec::new());
+    run_batch(
+        Cursor::new("step\ncontinue\n"),
+        &mut batch_engine,
+        &mut batch,
+    )
+    .unwrap();
+    run_repl(&mut reader, &mut repl_engine, &mut repl, &mut diagnostics).unwrap();
+    assert_eq!(batch, repl);
+    assert_eq!(batch_engine.commands, repl_engine.commands);
+    assert!(diagnostics.is_empty());
+}
+
 #[test]
 fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
     let object = Value::Object {
@@ -207,4 +379,51 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             "$rax = -1\n"
         )
     );
+}
+
+#[test]
+fn output_errors_are_not_mistaken_for_recoverable_command_errors() {
+    struct BrokenWriter;
+    impl io::Write for BrokenWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut engine = FakeExecutor::new([Ok(vec![Event::Exited(0)])]);
+    let error = run_batch(Cursor::new("continue\n"), &mut engine, &mut BrokenWriter).unwrap_err();
+    assert_eq!(error.line, 1);
+    let mut reader = ScriptedReader {
+        lines: [Ok("help".into())].into(),
+        prompts: vec![],
+    };
+    assert_eq!(
+        run_repl(&mut reader, &mut engine, &mut BrokenWriter, &mut Vec::new())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn batch_reports_final_flush_errors_at_the_last_script_line() {
+    struct FailingFlush;
+    impl io::Write for FailingFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let mut engine = FakeExecutor::new([]);
+    let err = run_batch(
+        Cursor::new("# comment\nquit\n"),
+        &mut engine,
+        &mut FailingFlush,
+    )
+    .unwrap_err();
+    assert_eq!(err.line, 2);
 }

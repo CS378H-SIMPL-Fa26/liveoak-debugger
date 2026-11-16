@@ -13,12 +13,12 @@ pub struct PtraceProcess {
     pid: Pid,
 }
 
-#[expect(unused_variables, reason = "ptrace calls are not implemented yet")]
 impl PtraceProcess {
     /// Forks and execs `program`, returning once the child is stopped before
     /// its first instruction.
-    pub fn launch(program: &Path) -> Result<Self> {
-        todo!()
+    pub fn launch(_program: &Path) -> Result<Self> {
+        // Keep the frontend usable while this backend operation is unimplemented.
+        Err(nix::errno::Errno::ENOSYS)
     }
 }
 
