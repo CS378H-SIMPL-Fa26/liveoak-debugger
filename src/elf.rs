@@ -164,6 +164,8 @@ mod tests {
         assert!(symbols.containing(0x101).is_none());
     }
 
+    // The debugger accepts x86-64 ELF, while laptop test binaries may be Mach-O.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn reads_this_test_binary() {
         let exe = Executable::load(&std::env::current_exe().unwrap()).unwrap();
