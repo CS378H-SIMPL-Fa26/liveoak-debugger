@@ -43,7 +43,7 @@ pub fn parse_command(line: &str) -> Result<Command> {
                 .ok_or_else(|| error("expected set var <lvalue> = <value>"))?;
             Ok(Command::SetVar {
                 lvalue: parse_expression(left)?,
-                value: parse_expression(right)?,
+                value: parse_value(right)?,
             })
         }
         _ => Err(error("unknown command; use help for supported commands")),
@@ -148,14 +148,25 @@ fn tokenize(text: &str) -> Result<Vec<Token>> {
     Ok(tokens)
 }
 
-/// Preserve the spelling of an expression while parsing its structure.
+/// Parse an `<expr>`: a local or parameter name with any `.field`s, a
+/// `$register`, or an address form such as `*(int*)((char*)c + 16)`. The
+/// original spelling is kept for the transcript.
 pub fn parse_expression(text: &str) -> Result<Expression> {
+    parse_with(text, ExprParser::expr)
+}
+
+/// Parse the `<value>` of `set var`: a signed integer, `true` or `false`.
+pub fn parse_value(text: &str) -> Result<Expression> {
+    parse_with(text, ExprParser::value)
+}
+
+fn parse_with(text: &str, rule: fn(&mut ExprParser) -> Result<Expr>) -> Result<Expression> {
     let text = text.trim();
     let mut parser = ExprParser {
         tokens: tokenize(text)?,
         pos: 0,
     };
-    let expr = parser.expr(0)?;
+    let expr = rule(&mut parser)?;
     if parser.pos != parser.tokens.len() {
         return Err(error("unexpected trailing expression input"));
     }
@@ -171,8 +182,11 @@ struct ExprParser {
 }
 
 impl ExprParser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.pos)
+    }
     fn symbol(&mut self, c: char) -> bool {
-        if self.tokens.get(self.pos) == Some(&Token::Symbol(c)) {
+        if self.peek() == Some(&Token::Symbol(c)) {
             self.pos += 1;
             true
         } else {
@@ -187,7 +201,7 @@ impl ExprParser {
         }
     }
     fn name(&mut self) -> Result<String> {
-        match self.tokens.get(self.pos).cloned() {
+        match self.peek().cloned() {
             Some(Token::Name(name)) => {
                 self.pos += 1;
                 Ok(name)
@@ -202,87 +216,85 @@ impl ExprParser {
             Err(error(&format!("expected {expected} cast")))
         }
     }
-    fn integer(&mut self) -> Result<i64> {
-        let negative = self.symbol('-');
-        if !negative {
-            self.symbol('+');
-        }
-        let Some(Token::Number(number)) = self.tokens.get(self.pos) else {
+    fn number(&mut self) -> Result<u64> {
+        let Some(Token::Number(number)) = self.peek() else {
             return Err(error("expected an integer literal"));
         };
-        let magnitude = unsigned(number)?;
+        let value = unsigned(number)?;
         self.pos += 1;
-        let signed = if negative {
+        Ok(value)
+    }
+    fn signed(magnitude: u64, negative: bool) -> Result<i64> {
+        let value = if negative {
             -(magnitude as i128)
         } else {
             magnitude as i128
         };
-        i64::try_from(signed)
-            .map_err(|_| error("integer literal is outside the signed 64-bit range"))
+        i64::try_from(value).map_err(|_| error("integer is outside the signed 64-bit range"))
     }
-    fn expr(&mut self, depth: usize) -> Result<Expr> {
-        if depth > 64 {
-            return Err(error("expression nesting is too deep"));
+    fn value(&mut self) -> Result<Expr> {
+        if let Some(Token::Name(name)) = self.peek() {
+            let value = match name.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(error("expected an integer, true or false")),
+            };
+            self.pos += 1;
+            return Ok(Expr::Bool(value));
         }
-        let mut value = if self.symbol('*') {
+        let negative = self.symbol('-');
+        Ok(Expr::Int(Self::signed(self.number()?, negative)?))
+    }
+    fn expr(&mut self) -> Result<Expr> {
+        if self.symbol('*') {
+            self.int_at()
+        } else {
+            self.base(false)
+        }
+    }
+    /// A name with any `.field`s, or a `$register`; an address literal too
+    /// when `address` is set.
+    fn base(&mut self, address: bool) -> Result<Expr> {
+        match self.peek() {
+            Some(Token::Symbol('$')) => {
+                self.pos += 1;
+                Ok(Expr::Register(self.name()?))
+            }
+            Some(Token::Number(_)) if address => {
+                Ok(Expr::Int(Self::signed(self.number()?, false)?))
+            }
+            Some(Token::Name(name)) if !matches!(name.as_str(), "true" | "false" | "null") => {
+                let mut place = Expr::Name(self.name()?);
+                while self.symbol('.') {
+                    place = Expr::Field(Box::new(place), self.name()?);
+                }
+                Ok(place)
+            }
+            _ => Err(error("expected a name, field, register or address form")),
+        }
+    }
+    /// The rest of `*(int*)<base>` or `*(int*)((char*)<base> + <offset>)`.
+    fn int_at(&mut self) -> Result<Expr> {
+        self.expect('(')?;
+        self.type_name("int")?;
+        self.expect('*')?;
+        self.expect(')')?;
+        let (base, offset) = if self.symbol('(') {
             self.expect('(')?;
-            self.type_name("int")?;
+            self.type_name("char")?;
             self.expect('*')?;
             self.expect(')')?;
-            // Recognize the restricted byte-offset form rather than a general
-            // C cast/arithmetic grammar.
-            let char_cast = [
-                Token::Symbol('('),
-                Token::Symbol('('),
-                Token::Name("char".into()),
-                Token::Symbol('*'),
-                Token::Symbol(')'),
-            ];
-            if self.tokens[self.pos..].starts_with(&char_cast) {
-                self.pos += char_cast.len();
-                let base = self.expr(depth + 1)?;
-                let offset = if self.symbol('+') {
-                    self.integer()?
-                } else if self.symbol('-') {
-                    self.integer()?
-                        .checked_neg()
-                        .ok_or_else(|| error("offset is out of range"))?
-                } else {
-                    return Err(error("expected a byte offset after the address"));
-                };
-                self.expect(')')?;
-                Expr::IntAt {
-                    base: Box::new(base),
-                    offset,
-                }
-            } else {
-                Expr::IntAt {
-                    base: Box::new(self.expr(depth + 1)?),
-                    offset: 0,
-                }
-            }
-        } else if self.symbol('$') {
-            Expr::Register(self.name()?)
-        } else if self.symbol('(') {
-            let inner = self.expr(depth + 1)?;
+            let base = self.base(true)?;
+            self.expect('+')?;
+            let offset = Self::signed(self.number()?, false)?;
             self.expect(')')?;
-            inner
+            (base, offset)
         } else {
-            match self.tokens.get(self.pos) {
-                Some(Token::Number(_)) | Some(Token::Symbol('-' | '+')) => {
-                    Expr::Int(self.integer()?)
-                }
-                Some(Token::Name(_)) => match self.name()?.as_str() {
-                    "true" => Expr::Bool(true),
-                    "false" => Expr::Bool(false),
-                    name => Expr::Name(name.to_owned()),
-                },
-                _ => return Err(error("expected an expression")),
-            }
+            (self.base(true)?, 0)
         };
-        while self.symbol('.') {
-            value = Expr::Field(Box::new(value), self.name()?);
-        }
-        Ok(value)
+        Ok(Expr::IntAt {
+            base: Box::new(base),
+            offset,
+        })
     }
 }

@@ -26,8 +26,9 @@ pub const HELP: &str = "Commands:
   watch <expr>                Set a hardware watchpoint
   help                        Show this help
   quit | exit                 Leave the debugger
-Expressions: name, obj.field, $register, integer, boolean,
+Expressions: name, obj.field, $register,
              *(int*)address, *(int*)((char*)base + offset)
+Values (set var): integer, true, false
 Blank lines and full-line # comments are ignored.
 ";
 

@@ -54,9 +54,9 @@ pub enum Expr {
     Field(Box<Expr>, String),
     /// A register such as `$rax`, stored without the `$`.
     Register(String),
-    /// An integer literal.
+    /// An integer: a `set var` value, or an address under `*(int*)`.
     Int(i64),
-    /// `true` or `false`.
+    /// `true` or `false`, as a `set var` value.
     Bool(bool),
     /// `*(int*)((char*)<base> + <offset>)`, or `*(int*)<base>` with offset 0:
     /// the 32-bit int at a byte offset from an address.

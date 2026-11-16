@@ -3,7 +3,7 @@ use std::io::{self, Cursor};
 
 use liveoak_debugger::command::{Command, Expr, Location};
 use liveoak_debugger::frontend::{Executor, LineReader, PROMPT, run_batch, run_repl};
-use liveoak_debugger::parser::{parse_command, parse_expression};
+use liveoak_debugger::parser::{parse_command, parse_expression, parse_value};
 use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
 use rustyline::error::ReadlineError;
 
@@ -54,7 +54,7 @@ fn parses_every_graded_command_form() {
             "set var c.radius = -4",
             Command::SetVar {
                 lvalue: parse_expression("c.radius").unwrap(),
-                value: parse_expression("-4").unwrap(),
+                value: parse_value("-4").unwrap(),
             },
         ),
     ];
@@ -64,7 +64,7 @@ fn parses_every_graded_command_form() {
 }
 
 #[test]
-fn expressions_preserve_spelling_and_parse_casts_fields_and_literals() {
+fn expressions_preserve_spelling_and_parse_address_forms() {
     let expression = parse_expression("  *(int*)((char*)c + 16)  ").unwrap();
     assert_eq!(expression.text, "*(int*)((char*)c + 16)");
     assert_eq!(
@@ -75,7 +75,7 @@ fn expressions_preserve_spelling_and_parse_casts_fields_and_literals() {
         }
     );
     assert_eq!(
-        parse_expression("* ( int * ) ( ( char * ) this.data - 8 )")
+        parse_expression("* ( int * ) ( ( char * ) this.data + 8 )")
             .unwrap()
             .expr,
         Expr::IntAt {
@@ -83,7 +83,16 @@ fn expressions_preserve_spelling_and_parse_casts_fields_and_literals() {
                 Box::new(Expr::Name("this".into())),
                 "data".into()
             )),
-            offset: -8
+            offset: 8
+        }
+    );
+    assert_eq!(
+        parse_expression("*(int*)((char*)$rbp + 0x10)")
+            .unwrap()
+            .expr,
+        Expr::IntAt {
+            base: Box::new(Expr::Register("rbp".into())),
+            offset: 16
         }
     );
     assert_eq!(
@@ -93,17 +102,23 @@ fn expressions_preserve_spelling_and_parse_casts_fields_and_literals() {
             offset: 0
         }
     );
-    assert_eq!(parse_expression("false").unwrap().expr, Expr::Bool(false));
     assert_eq!(
-        parse_expression("-9223372036854775808").unwrap().expr,
-        Expr::Int(i64::MIN)
-    );
-    assert_eq!(
-        parse_expression("(a.b).c").unwrap().expr,
+        parse_expression("a.b.c").unwrap().expr,
         Expr::Field(
             Box::new(Expr::Field(Box::new(Expr::Name("a".into())), "b".into())),
             "c".into()
         )
+    );
+}
+
+#[test]
+fn set_var_values_are_signed_integers_or_booleans() {
+    assert_eq!(parse_value("true").unwrap().expr, Expr::Bool(true));
+    assert_eq!(parse_value("false").unwrap().expr, Expr::Bool(false));
+    assert_eq!(parse_value("0x10").unwrap().expr, Expr::Int(16));
+    assert_eq!(
+        parse_value("-9223372036854775808").unwrap().expr,
+        Expr::Int(i64::MIN)
     );
 }
 
@@ -132,8 +147,24 @@ fn rejects_malformed_commands_and_expressions_without_panicking() {
         "print a.",
         "print *(long*)x",
         "print *(int*)((char*)c +)",
-        "print 9223372036854775808",
-        "print -9223372036854775809",
+        "set var x = 9223372036854775808",
+        "set var x = -9223372036854775809",
+        "set var x = +1",
+        "set var x = y",
+        "set var x = $rax",
+        "print 5",
+        "print -1",
+        "print true",
+        "print null",
+        "print (c)",
+        "print (a.b).c",
+        "print $rax.f",
+        "print *(int*)(c)",
+        "print *(int*)*(int*)p",
+        "print *(int*)((char*)c - 8)",
+        "print *(int*)((char*)c + -8)",
+        "print *(int*)((char*)c + 16).f",
+        "watch 5",
         "print *(int*)",
         "print 0xg",
         "print c + 1",
