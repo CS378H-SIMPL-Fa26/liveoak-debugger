@@ -6,5 +6,6 @@
 pub mod command;
 pub mod elf;
 pub mod engine;
+pub mod parser;
 pub mod process;
 pub mod transcript;

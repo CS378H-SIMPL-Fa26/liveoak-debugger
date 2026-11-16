@@ -22,13 +22,16 @@ pub enum Command {
     /// `info locals`
     InfoLocals,
     /// `print <expr>`
-    Print(Expr),
+    Print(Expression),
     /// `x/1dw <expr>`
-    Examine(Expr),
+    Examine(Expression),
     /// `set var <lvalue> = <value>`
-    SetVar { lvalue: Expr, value: Expr },
+    SetVar {
+        lvalue: Expression,
+        value: Expression,
+    },
     /// `watch <expr>`
-    Watch(Expr),
+    Watch(Expression),
 }
 
 /// Where a breakpoint goes.
@@ -58,4 +61,12 @@ pub enum Expr {
     /// `*(int*)((char*)<base> + <offset>)`, or `*(int*)<base>` with offset 0:
     /// the 32-bit int at a byte offset from an address.
     IntAt { base: Box<Expr>, offset: i64 },
+}
+
+/// An expression's syntax tree and its original spelling (excluding outer whitespace).
+/// The engine uses `expr` for evaluation and `text` for transcript events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expression {
+    pub expr: Expr,
+    pub text: String,
 }
