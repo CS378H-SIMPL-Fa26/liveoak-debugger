@@ -385,7 +385,7 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
                     ("z".into(), Value::Null),
                 ],
                 loc: SourceLoc {
-                    file: "/tmp/a.lo".into(),
+                    file: "a.lo".into(),
                     line: 3,
                 },
             },

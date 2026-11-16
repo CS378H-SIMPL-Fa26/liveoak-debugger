@@ -80,8 +80,7 @@ use std::io::{self, Write};
 
 impl fmt::Display for SourceLoc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let file = self.file.rsplit('/').next().unwrap_or(&self.file);
-        write!(f, "{file}:{}", self.line)
+        write!(f, "{}:{}", self.file, self.line)
     }
 }
 
