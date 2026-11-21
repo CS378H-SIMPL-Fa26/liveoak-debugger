@@ -3,6 +3,10 @@
 //! The engine only ever talks to a debuggee through [`Process`], so it runs
 //! unchanged against a live ptrace-backed child or a scripted mock.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod ptrace;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[path = "process/unsupported.rs"]
 pub mod ptrace;
 
 use nix::sys::signal::Signal;

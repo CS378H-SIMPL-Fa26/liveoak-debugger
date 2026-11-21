@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Write};
 use rustyline::{DefaultEditor, error::ReadlineError};
 
 use crate::command::Command;
-use crate::engine::Engine;
+use crate::engine::{self, Engine};
 use crate::parser::parse_command;
 use crate::process::Process;
 use crate::transcript::{Event, write_event};
@@ -41,7 +41,7 @@ pub trait Executor {
 }
 
 impl<P: Process> Executor for Engine<P> {
-    type Error = nix::errno::Errno;
+    type Error = engine::Error;
     fn execute(&mut self, command: &Command) -> Result<Vec<Event>, Self::Error> {
         Engine::execute(self, command)
     }

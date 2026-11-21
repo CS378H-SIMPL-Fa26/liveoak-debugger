@@ -1,0 +1,207 @@
+//! The `.debug_line` map from code addresses to source lines.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+
+use gimli::{Dwarf, Reader as _};
+
+use crate::elf::Reader;
+use crate::transcript::SourceLoc;
+
+/// The line rows of every compilation unit, in one address-sorted array.
+///
+/// A row covers the addresses up to the next row. Line 0 marks addresses with
+/// no source line, both gaps within a sequence and each sequence's end, so
+/// every row's extent is bounded.
+#[derive(Clone, Debug, Default)]
+pub struct LineTable {
+    /// File base names, each stored once.
+    files: Vec<String>,
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    address: u64,
+    /// An index into `files`; meaningless on line 0.
+    file: u32,
+    line: u32,
+}
+
+impl Row {
+    fn gap(address: u64) -> Self {
+        Self {
+            address,
+            file: 0,
+            line: 0,
+        }
+    }
+}
+
+impl LineTable {
+    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
+        let mut table = Builder::default();
+        let mut units = dwarf.units();
+        while let Some(header) = units.next()? {
+            let unit = dwarf.unit(header)?;
+            let unit = unit.unit_ref(dwarf);
+            let Some(program) = unit.line_program.clone() else {
+                continue;
+            };
+            // This program's file indices, resolved to indices into `files`.
+            let mut files = HashMap::new();
+            let mut program = program.rows();
+            while let Some((header, row)) = program.next_row()? {
+                if row.end_sequence() {
+                    table.end_sequence(row.address());
+                    continue;
+                }
+                let line = row.line().and_then(|line| u32::try_from(line.get()).ok());
+                let next = match (row.file(header), line) {
+                    (Some(file), Some(line)) => {
+                        let file = match files.get(&row.file_index()) {
+                            Some(&index) => index,
+                            None => {
+                                let path = unit.attr_string(file.path_name())?;
+                                let index = table.file(base_name(&path.to_string_lossy()?));
+                                files.insert(row.file_index(), index);
+                                index
+                            }
+                        };
+                        Row {
+                            address: row.address(),
+                            file,
+                            line,
+                        }
+                    }
+                    _ => Row::gap(row.address()),
+                };
+                table.row(next);
+            }
+        }
+        Ok(table.finish())
+    }
+
+    /// The source line of the code at `address`.
+    pub fn find(&self, address: u64) -> Option<SourceLoc> {
+        let after = self.rows.partition_point(|row| row.address <= address);
+        let row = self.rows.get(after.checked_sub(1)?)?;
+        (row.line != 0).then(|| SourceLoc {
+            file: self.files[row.file as usize].clone(),
+            line: row.line,
+        })
+    }
+}
+
+/// Builds a table from rows that each cover one range, as separate sequences.
+impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
+    fn from_iter<I: IntoIterator<Item = (Range<u64>, SourceLoc)>>(rows: I) -> Self {
+        let mut table = Builder::default();
+        for (range, loc) in rows {
+            let file = table.file(&loc.file);
+            table.row(Row {
+                address: range.start,
+                file,
+                line: loc.line,
+            });
+            table.end_sequence(range.end);
+        }
+        table.finish()
+    }
+}
+
+fn base_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+}
+
+/// Collects sequences of rows in address order, one sequence at a time.
+#[derive(Default)]
+struct Builder {
+    files: HashMap<String, u32>,
+    rows: Vec<Row>,
+    /// The current sequence's latest row, kept once a later row shows that it
+    /// covers some code.
+    open: Option<Row>,
+}
+
+impl Builder {
+    fn file(&mut self, name: &str) -> u32 {
+        if let Some(&index) = self.files.get(name) {
+            return index;
+        }
+        let index = u32::try_from(self.files.len()).expect("fewer than 2^32 files");
+        self.files.insert(name.to_owned(), index);
+        index
+    }
+
+    fn row(&mut self, row: Row) {
+        if let Some(open) = self.open.replace(row)
+            && open.address < row.address
+        {
+            self.rows.push(open);
+        }
+    }
+
+    fn end_sequence(&mut self, address: u64) {
+        self.row(Row::gap(address));
+        self.rows.extend(self.open.take());
+    }
+
+    fn finish(mut self) -> LineTable {
+        // Where one sequence ends and the next begins, the end sorts first so
+        // the new sequence's row covers the address.
+        self.rows.sort_by_key(|row| (row.address, row.line != 0));
+        let mut files = vec![String::new(); self.files.len()];
+        for (name, index) in self.files {
+            files[index as usize] = name;
+        }
+        LineTable {
+            files,
+            rows: self.rows,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loc(line: u32) -> SourceLoc {
+        SourceLoc {
+            file: "a.lo".into(),
+            line,
+        }
+    }
+
+    #[test]
+    fn finds_the_row_covering_an_address_and_nothing_in_gaps() {
+        let table: LineTable = [(0x20..0x30, loc(5)), (0x10..0x18, loc(2))]
+            .into_iter()
+            .collect();
+        assert_eq!(table.find(0x0f), None);
+        assert_eq!(table.find(0x10), Some(loc(2)));
+        assert_eq!(table.find(0x17), Some(loc(2)));
+        assert_eq!(table.find(0x18), None);
+        assert_eq!(table.find(0x20), Some(loc(5)));
+        assert_eq!(table.find(0x30), None);
+    }
+
+    #[test]
+    fn a_sequence_starting_where_another_ends_covers_the_shared_address() {
+        let table: LineTable = [(0x20..0x30, loc(3)), (0x10..0x20, loc(2))]
+            .into_iter()
+            .collect();
+        assert_eq!(table.find(0x1f), Some(loc(2)));
+        assert_eq!(table.find(0x20), Some(loc(3)));
+    }
+
+    #[test]
+    fn an_empty_row_covers_nothing() {
+        let table: LineTable = [(0x10..0x10, loc(2))].into_iter().collect();
+        assert_eq!(table.find(0x10), None);
+    }
+}

@@ -70,8 +70,6 @@ pub enum Event {
     },
     /// `Stopped: FILE:L`
     Stopped(SourceLoc),
-    /// `Stopped: 0xADDRESS`
-    StoppedAtInstruction(u64),
     /// `Stopped by signal SIGNAL`
     StoppedBySignal(Signal),
     /// The lines of `backtrace`.
@@ -149,7 +147,6 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
             writeln!(out, "New value = {new}")
         }
         Event::Stopped(loc) => writeln!(out, "Stopped: {loc}"),
-        Event::StoppedAtInstruction(address) => writeln!(out, "Stopped: {address:#x}"),
         Event::StoppedBySignal(signal) => writeln!(out, "Stopped by signal {signal}"),
         Event::Backtrace(frames) => {
             for frame in frames {

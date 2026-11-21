@@ -45,9 +45,8 @@ quit
 exit
 ```
 
-On Linux x86-64, `stepi` can start at the initial exec stop. Each invocation
-requests one machine instruction and reports the resulting instruction pointer
-as `Stopped: 0xADDRESS`, or reports a signal stop or process exit.
+The live ptrace tests (`tests/ptrace_linux.rs`) run only on Linux x86-64 and
+assemble their debuggees with `cc`.
 
 ## Interfaces and backend integration
 
@@ -64,8 +63,8 @@ as `Stopped: 0xADDRESS`, or reports a signal stop or process exit.
   supplies base file names and a `Value::Ref` for each object held in a field;
   the printer only elides reference arguments in backtraces to `<heap>`.
 
-`main.rs` launches the debuggee with `PtraceProcess::launch`, wraps it in an
-`Engine`, and hands the engine to the chosen frontend. It introduces no debugger
-execution policy. The engine currently accepts only a process: supplying parsed ELF/DWARF
-metadata is a backend initialization contract still to settle, at this one wiring
-point. `elf::Executable` already loads symbols and DWARF section data.
+`main.rs` reads the executable's `line_table::LineTable`, launches the debuggee
+with `PtraceProcess::launch`, wraps both in an `Engine`, and hands the engine to
+the chosen frontend. It introduces no debugger execution policy. Off Linux
+x86-64, `PtraceProcess` is an uninhabited stand-in whose `launch` fails, so the
+engine and its mock-process tests still build on a laptop.
