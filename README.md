@@ -45,6 +45,10 @@ quit
 exit
 ```
 
+On Linux x86-64, `stepi` can start at the initial exec stop. Each invocation
+requests one machine instruction and reports the resulting instruction pointer
+as `Stopped: 0xADDRESS`, or reports a signal stop or process exit.
+
 ## Interfaces and backend integration
 
 - `parser::parse_command(&str) -> Result<Command, ParseError>` parses syntax.

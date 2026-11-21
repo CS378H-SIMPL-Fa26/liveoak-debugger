@@ -6,6 +6,8 @@
 use std::fmt;
 use std::io::{self, Write};
 
+use nix::sys::signal::Signal;
+
 /// A source position, with the file as its base name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceLoc {
@@ -68,6 +70,10 @@ pub enum Event {
     },
     /// `Stopped: FILE:L`
     Stopped(SourceLoc),
+    /// `Stopped: 0xADDRESS`
+    StoppedAtInstruction(u64),
+    /// `Stopped by signal SIGNAL`
+    StoppedBySignal(Signal),
     /// The lines of `backtrace`.
     Backtrace(Vec<Frame>),
     /// `EXPR = V`, with the expression as written in the script.
@@ -76,6 +82,8 @@ pub enum Event {
     Locals(Vec<(String, Value)>),
     /// `Debuggee exited with code D`
     Exited(i32),
+    /// `Debuggee terminated by signal SIGNAL`
+    Killed(Signal),
 }
 
 impl fmt::Display for SourceLoc {
@@ -141,6 +149,8 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
             writeln!(out, "New value = {new}")
         }
         Event::Stopped(loc) => writeln!(out, "Stopped: {loc}"),
+        Event::StoppedAtInstruction(address) => writeln!(out, "Stopped: {address:#x}"),
+        Event::StoppedBySignal(signal) => writeln!(out, "Stopped by signal {signal}"),
         Event::Backtrace(frames) => {
             for frame in frames {
                 write!(out, "#{:<2} {} (", frame.index, frame.function)?;
@@ -171,5 +181,6 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
             Ok(())
         }
         Event::Exited(code) => writeln!(out, "Debuggee exited with code {code}"),
+        Event::Killed(signal) => writeln!(out, "Debuggee terminated by signal {signal}"),
     }
 }
