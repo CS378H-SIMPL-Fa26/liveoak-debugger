@@ -14,6 +14,8 @@ pub enum Error {
     NotRunning,
     #[error("no line information for address {0:#x}")]
     NoLineInfo(u64),
+    #[error("this debugger has already started the program")]
+    AlreadyStarted,
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -28,6 +30,7 @@ pub struct Engine<P: Process> {
     lines: LineTable,
     /// Started by `run` and not yet exited or killed.
     running: bool,
+    started: bool,
 }
 
 impl<P: Process> Engine<P> {
@@ -39,6 +42,7 @@ impl<P: Process> Engine<P> {
             process,
             lines,
             running: false,
+            started: false,
         }
     }
 
@@ -46,6 +50,23 @@ impl<P: Process> Engine<P> {
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
         match command {
             Command::StepInstruction => Ok(vec![self.step_instruction()?]),
+            Command::Step | Command::Next => {
+                Ok(vec![self.step_source(matches!(command, Command::Next))?])
+            }
+            Command::Run | Command::Continue => {
+                if matches!(command, Command::Run) {
+                    if self.started {
+                        return Err(Error::AlreadyStarted);
+                    }
+                } else if !self.running {
+                    return Err(Error::NotRunning);
+                }
+                self.process.cont()?;
+                self.started = true;
+                self.running = true;
+                let stop = self.process.wait()?;
+                Ok(vec![self.report(stop)?])
+            }
             _ => Err(Error::Unimplemented),
         }
     }
@@ -57,6 +78,38 @@ impl<P: Process> Engine<P> {
         self.process.step()?;
         let stop = self.process.wait()?;
         self.report(stop)
+    }
+
+    fn step_source(&mut self, over: bool) -> Result<Event> {
+        if self.started && !self.running {
+            return Err(Error::NotRunning);
+        }
+        let start = self.process.regs()?;
+        let source = self
+            .lines
+            .find(start.rip)
+            .filter(|loc| loc.file.ends_with(".lo"));
+        loop {
+            self.process.step()?;
+            self.started = true;
+            self.running = true;
+            let stop = self.process.wait()?;
+            if stop != Stop::Trapped {
+                return self.report(stop);
+            }
+            let current = self.process.regs()?;
+            let Some(location) = self.lines.statement_at(current.rip) else {
+                continue;
+            };
+            // Native LiveOak debug builds preserve RBP and mark statements
+            // after the frame is installed. The stack grows toward lower addresses.
+            if over && source.is_some() && current.rbp < start.rbp {
+                continue;
+            }
+            if source.as_ref() != Some(&location) || current.rbp != start.rbp {
+                return Ok(Event::Stopped(location));
+            }
+        }
     }
 
     /// The transcript event for where the debuggee stopped.

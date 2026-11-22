@@ -27,6 +27,7 @@ struct Row {
     /// An index into `files`; meaningless on line 0.
     file: u32,
     line: u32,
+    statement: bool,
 }
 
 impl Row {
@@ -35,6 +36,7 @@ impl Row {
             address,
             file: 0,
             line: 0,
+            statement: false,
         }
     }
 }
@@ -73,6 +75,7 @@ impl LineTable {
                             address: row.address(),
                             file,
                             line,
+                            statement: row.is_stmt(),
                         }
                     }
                     _ => Row::gap(row.address()),
@@ -83,14 +86,30 @@ impl LineTable {
         Ok(table.finish())
     }
 
-    /// The source line of the code at `address`.
-    pub fn find(&self, address: u64) -> Option<SourceLoc> {
+    fn row_at(&self, address: u64) -> Option<&Row> {
         let after = self.rows.partition_point(|row| row.address <= address);
-        let row = self.rows.get(after.checked_sub(1)?)?;
-        (row.line != 0).then(|| SourceLoc {
+        self.rows
+            .get(after.checked_sub(1)?)
+            .filter(|row| row.line != 0)
+    }
+
+    fn location(&self, row: &Row) -> SourceLoc {
+        SourceLoc {
             file: self.files[row.file as usize].clone(),
             line: row.line,
-        })
+        }
+    }
+
+    /// The source line of the code at `address`.
+    pub fn find(&self, address: u64) -> Option<SourceLoc> {
+        self.row_at(address).map(|row| self.location(row))
+    }
+
+    /// The beginning of an executable LiveOak statement.
+    pub fn statement_at(&self, address: u64) -> Option<SourceLoc> {
+        let row = self.row_at(address)?;
+        (row.address == address && row.statement && self.files[row.file as usize].ends_with(".lo"))
+            .then(|| self.location(row))
     }
 }
 
@@ -104,6 +123,7 @@ impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
                 address: range.start,
                 file,
                 line: loc.line,
+                statement: true,
             });
             table.end_sequence(range.end);
         }

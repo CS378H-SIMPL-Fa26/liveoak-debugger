@@ -102,7 +102,9 @@ impl Process for PtraceProcess {
     }
 
     fn cont(&mut self) -> Result<()> {
-        todo!()
+        ptrace::cont(self.pid()?, self.pending)?;
+        self.pending = None;
+        Ok(())
     }
 
     fn step(&mut self) -> Result<()> {
