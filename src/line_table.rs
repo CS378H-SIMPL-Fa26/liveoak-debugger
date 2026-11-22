@@ -9,7 +9,9 @@ use gimli::{Dwarf, Reader as _};
 use crate::elf::Reader;
 use crate::transcript::SourceLoc;
 
-/// The line rows of every compilation unit, in one address-sorted array.
+/// The line rows of the LiveOak compilation unit, in one address-sorted
+/// array. The runtime library's units, linked into the same executable, are
+/// left out, so every row is a line of the program's source.
 ///
 /// A row covers the addresses up to the next row. Line 0 marks addresses with
 /// no source line, both gaps within a sequence and each sequence's end, so
@@ -27,6 +29,7 @@ struct Row {
     /// An index into `files`; meaningless on line 0.
     file: u32,
     line: u32,
+    statement: bool,
 }
 
 impl Row {
@@ -35,6 +38,7 @@ impl Row {
             address,
             file: 0,
             line: 0,
+            statement: false,
         }
     }
 }
@@ -46,6 +50,9 @@ impl LineTable {
         while let Some(header) = units.next()? {
             let unit = dwarf.unit(header)?;
             let unit = unit.unit_ref(dwarf);
+            if !is_liveoak(&unit)? {
+                continue;
+            }
             let Some(program) = unit.line_program.clone() else {
                 continue;
             };
@@ -73,6 +80,7 @@ impl LineTable {
                             address: row.address(),
                             file,
                             line,
+                            statement: row.is_stmt(),
                         }
                     }
                     _ => Row::gap(row.address()),
@@ -83,14 +91,34 @@ impl LineTable {
         Ok(table.finish())
     }
 
-    /// The source line of the code at `address`.
-    pub fn find(&self, address: u64) -> Option<SourceLoc> {
+    /// The row covering `address`: the nearest at or below it, unless that
+    /// row marks a gap.
+    fn row_at(&self, address: u64) -> Option<&Row> {
         let after = self.rows.partition_point(|row| row.address <= address);
-        let row = self.rows.get(after.checked_sub(1)?)?;
-        (row.line != 0).then(|| SourceLoc {
+        self.rows
+            .get(after.checked_sub(1)?)
+            .filter(|row| row.line != 0)
+    }
+
+    fn location(&self, row: &Row) -> SourceLoc {
+        SourceLoc {
             file: self.files[row.file as usize].clone(),
             line: row.line,
-        })
+        }
+    }
+
+    /// The source line `address` is on, anywhere within that line's code:
+    /// where the debuggee is, not where a step may stop.
+    pub fn line_of(&self, address: u64) -> Option<SourceLoc> {
+        self.row_at(address).map(|row| self.location(row))
+    }
+
+    /// The statement that begins exactly at `address`: a row that starts
+    /// there and is marked `is_stmt`. Steps stop only at these. A lookup by
+    /// nearest row would take every instruction of a statement for its start.
+    pub fn statement_at(&self, address: u64) -> Option<SourceLoc> {
+        let row = self.row_at(address)?;
+        (row.address == address && row.statement).then(|| self.location(row))
     }
 }
 
@@ -104,10 +132,26 @@ impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
                 address: range.start,
                 file,
                 line: loc.line,
+                statement: true,
             });
             table.end_sequence(range.end);
         }
         table.finish()
+    }
+}
+
+/// What the LiveOak compiler names itself in its unit's `DW_AT_producer`.
+const PRODUCER: &str = "liveoakc";
+
+/// Whether the LiveOak compiler produced this unit.
+fn is_liveoak(unit: &gimli::UnitRef<Reader>) -> gimli::Result<bool> {
+    let mut entries = unit.entries();
+    let Some(root) = entries.next_dfs()? else {
+        return Ok(false);
+    };
+    match root.attr_value(gimli::DW_AT_producer) {
+        Some(producer) => Ok(unit.attr_string(producer)?.to_string_lossy()? == PRODUCER),
+        None => Ok(false),
     }
 }
 
@@ -182,12 +226,12 @@ mod tests {
         let table: LineTable = [(0x20..0x30, loc(5)), (0x10..0x18, loc(2))]
             .into_iter()
             .collect();
-        assert_eq!(table.find(0x0f), None);
-        assert_eq!(table.find(0x10), Some(loc(2)));
-        assert_eq!(table.find(0x17), Some(loc(2)));
-        assert_eq!(table.find(0x18), None);
-        assert_eq!(table.find(0x20), Some(loc(5)));
-        assert_eq!(table.find(0x30), None);
+        assert_eq!(table.line_of(0x0f), None);
+        assert_eq!(table.line_of(0x10), Some(loc(2)));
+        assert_eq!(table.line_of(0x17), Some(loc(2)));
+        assert_eq!(table.line_of(0x18), None);
+        assert_eq!(table.line_of(0x20), Some(loc(5)));
+        assert_eq!(table.line_of(0x30), None);
     }
 
     #[test]
@@ -195,13 +239,13 @@ mod tests {
         let table: LineTable = [(0x20..0x30, loc(3)), (0x10..0x20, loc(2))]
             .into_iter()
             .collect();
-        assert_eq!(table.find(0x1f), Some(loc(2)));
-        assert_eq!(table.find(0x20), Some(loc(3)));
+        assert_eq!(table.line_of(0x1f), Some(loc(2)));
+        assert_eq!(table.line_of(0x20), Some(loc(3)));
     }
 
     #[test]
     fn an_empty_row_covers_nothing() {
         let table: LineTable = [(0x10..0x10, loc(2))].into_iter().collect();
-        assert_eq!(table.find(0x10), None);
+        assert_eq!(table.line_of(0x10), None);
     }
 }

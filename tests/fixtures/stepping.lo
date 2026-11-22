@@ -1,0 +1,17 @@
+class Main() {
+  int bump(int n) {
+    int result;
+    result = (n + 1);
+    return result;
+  }
+
+  int main() {
+    int value;
+    value = 1;
+    value = this.bump(value);
+    while ((value < 4)) {
+      value = (value + 1);
+    }
+    return value;
+  }
+}
