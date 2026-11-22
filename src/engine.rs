@@ -5,7 +5,7 @@ use nix::errno::Errno;
 use crate::command::Command;
 use crate::line_table::LineTable;
 use crate::process::{Process, Stop};
-use crate::transcript::Event;
+use crate::transcript::{Event, SourceLoc};
 
 /// Why a command failed.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -41,6 +41,30 @@ enum State {
 enum StepKind {
     Into,
     Over,
+}
+
+/// Where a source step began.
+struct Origin {
+    /// The line it was on; `None` outside the program's source.
+    line: Option<SourceLoc>,
+    /// Its frame's base pointer. LiveOak debug builds keep `rbp` as the frame
+    /// pointer and begin statements only once it is set up, so at a statement
+    /// it identifies the frame.
+    frame: u64,
+}
+
+impl Origin {
+    /// Whether a step that has reached the statement `here`, in the frame
+    /// whose base pointer is `frame`, ends there: on another line or in
+    /// another frame, except that `next` runs deeper frames to completion.
+    fn stops_at(&self, kind: StepKind, here: &SourceLoc, frame: u64) -> bool {
+        // The stack grows toward lower addresses.
+        let deeper = frame < self.frame;
+        if kind == StepKind::Over && self.line.is_some() && deeper {
+            return false;
+        }
+        self.line.as_ref() != Some(here) || frame != self.frame
+    }
 }
 
 /// Executes commands against one debuggee.
@@ -115,10 +139,13 @@ impl<P: Process> Engine<P> {
     fn step_source(&mut self, kind: StepKind) -> Result<Event> {
         self.require_running()?;
         let start = self.process.regs()?;
-        let source = self
-            .lines
-            .find(start.rip)
-            .filter(|loc| loc.file.ends_with(".lo"));
+        let origin = Origin {
+            line: self
+                .lines
+                .find(start.rip)
+                .filter(|loc| loc.file.ends_with(".lo")),
+            frame: start.rbp,
+        };
         loop {
             self.process.step()?;
             let stop = self.process.wait()?;
@@ -126,16 +153,10 @@ impl<P: Process> Engine<P> {
                 return self.report(stop);
             }
             let current = self.process.regs()?;
-            let Some(location) = self.lines.statement_at(current.rip) else {
-                continue;
-            };
-            // Native LiveOak debug builds preserve RBP and mark statements
-            // after the frame is installed. The stack grows toward lower addresses.
-            if kind == StepKind::Over && source.is_some() && current.rbp < start.rbp {
-                continue;
-            }
-            if source.as_ref() != Some(&location) || current.rbp != start.rbp {
-                return Ok(Event::Stopped(location));
+            if let Some(here) = self.lines.statement_at(current.rip)
+                && origin.stops_at(kind, &here, current.rbp)
+            {
+                return Ok(Event::Stopped(here));
             }
         }
     }
