@@ -35,6 +35,14 @@ enum State {
     Exited,
 }
 
+/// Whether a source step enters calls (`step`) or runs them to completion
+/// (`next`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepKind {
+    Into,
+    Over,
+}
+
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
@@ -58,22 +66,26 @@ impl<P: Process> Engine<P> {
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
         match command {
             Command::StepInstruction => Ok(vec![self.step_instruction()?]),
-            Command::Step | Command::Next => {
-                Ok(vec![self.step_source(matches!(command, Command::Next))?])
+            Command::Step => Ok(vec![self.step_source(StepKind::Into)?]),
+            Command::Next => Ok(vec![self.step_source(StepKind::Over)?]),
+            Command::Run => {
+                self.require_loaded()?;
+                Ok(vec![self.resume()?])
             }
-            Command::Run | Command::Continue => {
-                if matches!(command, Command::Run) {
-                    self.require_loaded()?;
-                } else {
-                    self.require_running()?;
-                }
-                self.process.cont()?;
-                self.state = State::Running;
-                let stop = self.process.wait()?;
-                Ok(vec![self.report(stop)?])
+            Command::Continue => {
+                self.require_running()?;
+                Ok(vec![self.resume()?])
             }
             _ => Err(Error::Unimplemented),
         }
+    }
+
+    /// Lets the debuggee run until its next stop.
+    fn resume(&mut self) -> Result<Event> {
+        self.process.cont()?;
+        self.state = State::Running;
+        let stop = self.process.wait()?;
+        self.report(stop)
     }
 
     /// `run` starts the debuggee once.
@@ -100,7 +112,7 @@ impl<P: Process> Engine<P> {
         self.report(stop)
     }
 
-    fn step_source(&mut self, over: bool) -> Result<Event> {
+    fn step_source(&mut self, kind: StepKind) -> Result<Event> {
         self.require_running()?;
         let start = self.process.regs()?;
         let source = self
@@ -119,7 +131,7 @@ impl<P: Process> Engine<P> {
             };
             // Native LiveOak debug builds preserve RBP and mark statements
             // after the frame is installed. The stack grows toward lower addresses.
-            if over && source.is_some() && current.rbp < start.rbp {
+            if kind == StepKind::Over && source.is_some() && current.rbp < start.rbp {
                 continue;
             }
             if source.as_ref() != Some(&location) || current.rbp != start.rbp {
