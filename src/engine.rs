@@ -24,13 +24,22 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Where the debuggee is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Launched and stopped before its first instruction.
+    Loaded,
+    /// Started by `run` and stopped since.
+    Running,
+    /// Exited or killed.
+    Exited,
+}
+
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
     lines: LineTable,
-    /// Started by `run` and not yet exited or killed.
-    running: bool,
-    started: bool,
+    state: State,
 }
 
 impl<P: Process> Engine<P> {
@@ -41,8 +50,7 @@ impl<P: Process> Engine<P> {
         Self {
             process,
             lines,
-            running: false,
-            started: false,
+            state: State::Loaded,
         }
     }
 
@@ -55,15 +63,12 @@ impl<P: Process> Engine<P> {
             }
             Command::Run | Command::Continue => {
                 if matches!(command, Command::Run) {
-                    if self.started {
-                        return Err(Error::AlreadyStarted);
-                    }
-                } else if !self.running {
-                    return Err(Error::NotRunning);
+                    self.require_loaded()?;
+                } else {
+                    self.require_running()?;
                 }
                 self.process.cont()?;
-                self.started = true;
-                self.running = true;
+                self.state = State::Running;
                 let stop = self.process.wait()?;
                 Ok(vec![self.report(stop)?])
             }
@@ -71,19 +76,32 @@ impl<P: Process> Engine<P> {
         }
     }
 
-    fn step_instruction(&mut self) -> Result<Event> {
-        if !self.running {
-            return Err(Error::NotRunning);
+    /// `run` starts the debuggee once.
+    fn require_loaded(&self) -> Result<()> {
+        match self.state {
+            State::Loaded => Ok(()),
+            State::Running | State::Exited => Err(Error::AlreadyStarted),
         }
+    }
+
+    /// Every other resume needs a debuggee that `run` started and that has
+    /// not ended.
+    fn require_running(&self) -> Result<()> {
+        match self.state {
+            State::Running => Ok(()),
+            State::Loaded | State::Exited => Err(Error::NotRunning),
+        }
+    }
+
+    fn step_instruction(&mut self) -> Result<Event> {
+        self.require_running()?;
         self.process.step()?;
         let stop = self.process.wait()?;
         self.report(stop)
     }
 
     fn step_source(&mut self, over: bool) -> Result<Event> {
-        if self.started && !self.running {
-            return Err(Error::NotRunning);
-        }
+        self.require_running()?;
         let start = self.process.regs()?;
         let source = self
             .lines
@@ -91,8 +109,6 @@ impl<P: Process> Engine<P> {
             .filter(|loc| loc.file.ends_with(".lo"));
         loop {
             self.process.step()?;
-            self.started = true;
-            self.running = true;
             let stop = self.process.wait()?;
             if stop != Stop::Trapped {
                 return self.report(stop);
@@ -123,11 +139,11 @@ impl<P: Process> Engine<P> {
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
-                self.running = false;
+                self.state = State::Exited;
                 Event::Exited(code)
             }
             Stop::Killed(signal) => {
-                self.running = false;
+                self.state = State::Exited;
                 Event::Killed(signal)
             }
         })
@@ -211,7 +227,7 @@ mod tests {
             rip: 0x1000,
         };
         Engine {
-            running: true,
+            state: State::Running,
             ..Engine::new(process, lines.into_iter().collect())
         }
     }
@@ -225,7 +241,7 @@ mod tests {
     #[test]
     fn stepi_before_run_is_refused() {
         let mut engine = running([]);
-        engine.running = false;
+        engine.state = State::Loaded;
         assert_eq!(
             engine.execute(&Command::StepInstruction),
             Err(Error::NotRunning)
