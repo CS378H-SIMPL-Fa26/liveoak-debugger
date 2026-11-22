@@ -10,4 +10,6 @@ pub mod frontend;
 pub mod line_table;
 pub mod parser;
 pub mod process;
+pub mod subprograms;
 pub mod transcript;
+pub mod unit;

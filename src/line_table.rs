@@ -8,6 +8,7 @@ use gimli::{Dwarf, Reader as _};
 
 use crate::elf::Reader;
 use crate::transcript::SourceLoc;
+use crate::unit;
 
 /// The line rows of the LiveOak compilation unit, in one address-sorted
 /// array. The runtime library's units, linked into the same executable, are
@@ -46,16 +47,11 @@ impl Row {
 impl LineTable {
     pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
         let mut table = Builder::default();
-        let mut units = dwarf.units();
-        while let Some(header) = units.next()? {
-            let unit = dwarf.unit(header)?;
-            let unit = unit.unit_ref(dwarf);
-            if !is_liveoak(&unit)? {
-                continue;
-            }
-            let Some(program) = unit.line_program.clone() else {
-                continue;
-            };
+        let Some(unit) = unit::liveoak(dwarf)? else {
+            return Ok(table.finish());
+        };
+        let unit = unit.unit_ref(dwarf);
+        if let Some(program) = unit.line_program.clone() {
             // This program's file indices, resolved to indices into `files`.
             let mut files = HashMap::new();
             let mut program = program.rows();
@@ -137,21 +133,6 @@ impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
             table.end_sequence(range.end);
         }
         table.finish()
-    }
-}
-
-/// What the LiveOak compiler names itself in its unit's `DW_AT_producer`.
-const PRODUCER: &str = "liveoakc";
-
-/// Whether the LiveOak compiler produced this unit.
-fn is_liveoak(unit: &gimli::UnitRef<Reader>) -> gimli::Result<bool> {
-    let mut entries = unit.entries();
-    let Some(root) = entries.next_dfs()? else {
-        return Ok(false);
-    };
-    match root.attr_value(gimli::DW_AT_producer) {
-        Some(producer) => Ok(unit.attr_string(producer)?.to_string_lossy()? == PRODUCER),
-        None => Ok(false),
     }
 }
 
