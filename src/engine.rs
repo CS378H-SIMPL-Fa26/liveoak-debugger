@@ -5,7 +5,7 @@ use nix::errno::Errno;
 use crate::command::Command;
 use crate::line_table::LineTable;
 use crate::process::{Process, Stop};
-use crate::transcript::Event;
+use crate::transcript::{Event, SourceLoc};
 
 /// Why a command failed.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -14,6 +14,8 @@ pub enum Error {
     NotRunning,
     #[error("no line information for address {0:#x}")]
     NoLineInfo(u64),
+    #[error("this debugger has already started the program")]
+    AlreadyStarted,
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -22,12 +24,54 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Where the debuggee is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Launched and stopped before its first instruction.
+    Loaded,
+    /// Started by `run` and stopped since.
+    Running,
+    /// Exited or killed.
+    Exited,
+}
+
+/// Whether a source step enters calls (`step`) or runs them to completion
+/// (`next`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepKind {
+    Into,
+    Over,
+}
+
+/// Where a source step began.
+struct Origin {
+    /// The line it was on; `None` outside the program's source.
+    line: Option<SourceLoc>,
+    /// Its frame's base pointer. LiveOak debug builds keep `rbp` as the frame
+    /// pointer and begin statements only once it is set up, so at a statement
+    /// it identifies the frame.
+    frame: u64,
+}
+
+impl Origin {
+    /// Whether a step that has reached the statement `here`, in the frame
+    /// whose base pointer is `frame`, ends there: on another line or in
+    /// another frame, except that `next` runs deeper frames to completion.
+    fn stops_at(&self, kind: StepKind, here: &SourceLoc, frame: u64) -> bool {
+        // The stack grows toward lower addresses.
+        let deeper = frame < self.frame;
+        if kind == StepKind::Over && self.line.is_some() && deeper {
+            return false;
+        }
+        self.line.as_ref() != Some(here) || frame != self.frame
+    }
+}
+
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
     lines: LineTable,
-    /// Started by `run` and not yet exited or killed.
-    running: bool,
+    state: State,
 }
 
 impl<P: Process> Engine<P> {
@@ -38,7 +82,7 @@ impl<P: Process> Engine<P> {
         Self {
             process,
             lines,
-            running: false,
+            state: State::Loaded,
         }
     }
 
@@ -46,17 +90,72 @@ impl<P: Process> Engine<P> {
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
         match command {
             Command::StepInstruction => Ok(vec![self.step_instruction()?]),
+            Command::Step => Ok(vec![self.step_source(StepKind::Into)?]),
+            Command::Next => Ok(vec![self.step_source(StepKind::Over)?]),
+            Command::Run => {
+                self.require_loaded()?;
+                Ok(vec![self.resume()?])
+            }
+            Command::Continue => {
+                self.require_running()?;
+                Ok(vec![self.resume()?])
+            }
             _ => Err(Error::Unimplemented),
         }
     }
 
-    fn step_instruction(&mut self) -> Result<Event> {
-        if !self.running {
-            return Err(Error::NotRunning);
+    /// Lets the debuggee run until its next stop.
+    fn resume(&mut self) -> Result<Event> {
+        self.process.cont()?;
+        self.state = State::Running;
+        let stop = self.process.wait()?;
+        self.report(stop)
+    }
+
+    /// `run` starts the debuggee once.
+    fn require_loaded(&self) -> Result<()> {
+        match self.state {
+            State::Loaded => Ok(()),
+            State::Running | State::Exited => Err(Error::AlreadyStarted),
         }
+    }
+
+    /// Every other resume needs a debuggee that `run` started and that has
+    /// not ended.
+    fn require_running(&self) -> Result<()> {
+        match self.state {
+            State::Running => Ok(()),
+            State::Loaded | State::Exited => Err(Error::NotRunning),
+        }
+    }
+
+    fn step_instruction(&mut self) -> Result<Event> {
+        self.require_running()?;
         self.process.step()?;
         let stop = self.process.wait()?;
         self.report(stop)
+    }
+
+    fn step_source(&mut self, kind: StepKind) -> Result<Event> {
+        self.require_running()?;
+        let start = self.process.regs()?;
+        let origin = Origin {
+            line: self.lines.line_of(start.rip),
+            frame: start.rbp,
+        };
+        loop {
+            self.process.step()?;
+            let stop = self.process.wait()?;
+            if stop != Stop::Trapped {
+                return self.report(stop);
+            }
+            let current = self.process.regs()?;
+            if let Some(here) = self.lines.statement_at(current.rip)
+                && origin.stops_at(kind, &here, current.rbp)
+            {
+                return Ok(Event::Stopped(here));
+            }
+        }
     }
 
     /// The transcript event for where the debuggee stopped.
@@ -66,15 +165,15 @@ impl<P: Process> Engine<P> {
             // the end of a single step.
             Stop::Trapped => {
                 let pc = self.process.regs()?.rip;
-                Event::Stopped(self.lines.find(pc).ok_or(Error::NoLineInfo(pc))?)
+                Event::Stopped(self.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
-                self.running = false;
+                self.state = State::Exited;
                 Event::Exited(code)
             }
             Stop::Killed(signal) => {
-                self.running = false;
+                self.state = State::Exited;
                 Event::Killed(signal)
             }
         })
@@ -158,7 +257,7 @@ mod tests {
             rip: 0x1000,
         };
         Engine {
-            running: true,
+            state: State::Running,
             ..Engine::new(process, lines.into_iter().collect())
         }
     }
@@ -172,7 +271,7 @@ mod tests {
     #[test]
     fn stepi_before_run_is_refused() {
         let mut engine = running([]);
-        engine.running = false;
+        engine.state = State::Loaded;
         assert_eq!(
             engine.execute(&Command::StepInstruction),
             Err(Error::NotRunning)

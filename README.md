@@ -62,9 +62,3 @@ assemble their debuggees with `cc`.
 - `transcript::write_event` is the sole event-to-text printer. The engine
   supplies base file names and a `Value::Ref` for each object held in a field;
   the printer only elides reference arguments in backtraces to `<heap>`.
-
-`main.rs` reads the executable's `line_table::LineTable`, launches the debuggee
-with `PtraceProcess::launch`, wraps both in an `Engine`, and hands the engine to
-the chosen frontend. It introduces no debugger execution policy. Off Linux
-x86-64, `PtraceProcess` is an uninhabited stand-in whose `launch` fails, so the
-engine and its mock-process tests still build on a laptop.
