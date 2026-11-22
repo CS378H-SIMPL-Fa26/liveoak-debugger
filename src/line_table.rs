@@ -9,7 +9,9 @@ use gimli::{Dwarf, Reader as _};
 use crate::elf::Reader;
 use crate::transcript::SourceLoc;
 
-/// The line rows of every compilation unit, in one address-sorted array.
+/// The line rows of the LiveOak compilation unit, in one address-sorted
+/// array. The runtime library's units, linked into the same executable, are
+/// left out, so every row is a line of the program's source.
 ///
 /// A row covers the addresses up to the next row. Line 0 marks addresses with
 /// no source line, both gaps within a sequence and each sequence's end, so
@@ -48,6 +50,9 @@ impl LineTable {
         while let Some(header) = units.next()? {
             let unit = dwarf.unit(header)?;
             let unit = unit.unit_ref(dwarf);
+            if !is_liveoak(&unit)? {
+                continue;
+            }
             let Some(program) = unit.line_program.clone() else {
                 continue;
             };
@@ -108,8 +113,7 @@ impl LineTable {
     /// The beginning of an executable LiveOak statement.
     pub fn statement_at(&self, address: u64) -> Option<SourceLoc> {
         let row = self.row_at(address)?;
-        (row.address == address && row.statement && self.files[row.file as usize].ends_with(".lo"))
-            .then(|| self.location(row))
+        (row.address == address && row.statement).then(|| self.location(row))
     }
 }
 
@@ -128,6 +132,21 @@ impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
             table.end_sequence(range.end);
         }
         table.finish()
+    }
+}
+
+/// What the LiveOak compiler names itself in its unit's `DW_AT_producer`.
+const PRODUCER: &str = "liveoakc";
+
+/// Whether the LiveOak compiler produced this unit.
+fn is_liveoak(unit: &gimli::UnitRef<Reader>) -> gimli::Result<bool> {
+    let mut entries = unit.entries();
+    let Some(root) = entries.next_dfs()? else {
+        return Ok(false);
+    };
+    match root.attr_value(gimli::DW_AT_producer) {
+        Some(producer) => Ok(unit.attr_string(producer)?.to_string_lossy()? == PRODUCER),
+        None => Ok(false),
     }
 }
 

@@ -140,10 +140,7 @@ impl<P: Process> Engine<P> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
-            line: self
-                .lines
-                .find(start.rip)
-                .filter(|loc| loc.file.ends_with(".lo")),
+            line: self.lines.find(start.rip),
             frame: start.rbp,
         };
         loop {
