@@ -91,6 +91,8 @@ impl LineTable {
         Ok(table.finish())
     }
 
+    /// The row covering `address`: the nearest at or below it, unless that
+    /// row marks a gap.
     fn row_at(&self, address: u64) -> Option<&Row> {
         let after = self.rows.partition_point(|row| row.address <= address);
         self.rows
@@ -105,12 +107,15 @@ impl LineTable {
         }
     }
 
-    /// The source line of the code at `address`.
-    pub fn find(&self, address: u64) -> Option<SourceLoc> {
+    /// The source line `address` is on, anywhere within that line's code:
+    /// where the debuggee is, not where a step may stop.
+    pub fn line_of(&self, address: u64) -> Option<SourceLoc> {
         self.row_at(address).map(|row| self.location(row))
     }
 
-    /// The beginning of an executable LiveOak statement.
+    /// The statement that begins exactly at `address`: a row that starts
+    /// there and is marked `is_stmt`. Steps stop only at these. A lookup by
+    /// nearest row would take every instruction of a statement for its start.
     pub fn statement_at(&self, address: u64) -> Option<SourceLoc> {
         let row = self.row_at(address)?;
         (row.address == address && row.statement).then(|| self.location(row))
@@ -221,12 +226,12 @@ mod tests {
         let table: LineTable = [(0x20..0x30, loc(5)), (0x10..0x18, loc(2))]
             .into_iter()
             .collect();
-        assert_eq!(table.find(0x0f), None);
-        assert_eq!(table.find(0x10), Some(loc(2)));
-        assert_eq!(table.find(0x17), Some(loc(2)));
-        assert_eq!(table.find(0x18), None);
-        assert_eq!(table.find(0x20), Some(loc(5)));
-        assert_eq!(table.find(0x30), None);
+        assert_eq!(table.line_of(0x0f), None);
+        assert_eq!(table.line_of(0x10), Some(loc(2)));
+        assert_eq!(table.line_of(0x17), Some(loc(2)));
+        assert_eq!(table.line_of(0x18), None);
+        assert_eq!(table.line_of(0x20), Some(loc(5)));
+        assert_eq!(table.line_of(0x30), None);
     }
 
     #[test]
@@ -234,13 +239,13 @@ mod tests {
         let table: LineTable = [(0x20..0x30, loc(3)), (0x10..0x20, loc(2))]
             .into_iter()
             .collect();
-        assert_eq!(table.find(0x1f), Some(loc(2)));
-        assert_eq!(table.find(0x20), Some(loc(3)));
+        assert_eq!(table.line_of(0x1f), Some(loc(2)));
+        assert_eq!(table.line_of(0x20), Some(loc(3)));
     }
 
     #[test]
     fn an_empty_row_covers_nothing() {
         let table: LineTable = [(0x10..0x10, loc(2))].into_iter().collect();
-        assert_eq!(table.find(0x10), None);
+        assert_eq!(table.line_of(0x10), None);
     }
 }

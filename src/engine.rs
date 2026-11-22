@@ -140,7 +140,7 @@ impl<P: Process> Engine<P> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
-            line: self.lines.find(start.rip),
+            line: self.lines.line_of(start.rip),
             frame: start.rbp,
         };
         loop {
@@ -165,7 +165,7 @@ impl<P: Process> Engine<P> {
             // the end of a single step.
             Stop::Trapped => {
                 let pc = self.process.regs()?.rip;
-                Event::Stopped(self.lines.find(pc).ok_or(Error::NoLineInfo(pc))?)
+                Event::Stopped(self.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
