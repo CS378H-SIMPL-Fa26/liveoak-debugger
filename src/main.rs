@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
+use liveoak_debugger::elf::Executable;
 use liveoak_debugger::engine::Engine;
 use liveoak_debugger::frontend::{run_batch, run_repl};
+use liveoak_debugger::line_table::LineTable;
 use liveoak_debugger::process::ptrace::PtraceProcess;
 
 /// Source-level debugger for LiveOak binaries.
@@ -20,12 +22,17 @@ struct Args {
     batch: Option<PathBuf>,
 }
 
-/// Launches the debuggee stopped before its first instruction, as the engine
-/// expects, so breakpoints can be set before `run`.
+/// Reads the executable's line table, then launches it stopped before its
+/// first instruction, as the engine expects, so breakpoints can be set before
+/// `run`.
 fn launch(binary: &Path) -> Result<Engine<PtraceProcess>, String> {
+    let executable =
+        Executable::load(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    let lines = LineTable::read(&executable.dwarf)
+        .map_err(|error| format!("{}: malformed line table: {error}", binary.display()))?;
     let process = PtraceProcess::launch(binary)
         .map_err(|error| format!("cannot launch {}: {error}", binary.display()))?;
-    Ok(Engine::new(process))
+    Ok(Engine::new(process, lines))
 }
 
 fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
