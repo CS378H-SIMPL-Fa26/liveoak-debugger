@@ -4,7 +4,7 @@ use gimli::{Dwarf, Reader as _, Unit};
 
 use crate::elf::Reader;
 
-/// What the LiveOak compiler names itself in its unit's.
+/// What the LiveOak compiler names itself in its unit's `DW_AT_producer`.
 const PRODUCER: &str = "liveoakc";
 
 /// The unit the LiveOak compiler produced, if the executable has one.

@@ -11,8 +11,7 @@ use crate::transcript::SourceLoc;
 use crate::unit;
 
 /// The line rows of the LiveOak compilation unit, in one address-sorted
-/// array. The runtime library's units, linked into the same executable, are
-/// left out, so every row is a line of the program's source.
+/// array.
 ///
 /// A row covers the addresses up to the next row. Line 0 marks addresses with
 /// no source line, both gaps within a sequence and each sequence's end, so
@@ -107,8 +106,7 @@ impl LineTable {
         }
     }
 
-    /// The source line `address` is on, anywhere within that line's code:
-    /// where the debuggee is, not where a step may stop.
+    /// The source line `address` is on, anywhere within that line's code.
     pub fn line_of(&self, address: u64) -> Option<SourceLoc> {
         self.row_at(address).map(|row| self.location(row))
     }
@@ -138,9 +136,7 @@ impl LineTable {
         Some((row.address, self.location(row)))
     }
 
-    /// The statement that begins exactly at `address`: a row that starts
-    /// there and is marked `is_stmt`. Steps stop only at these. A lookup by
-    /// nearest row would take every instruction of a statement for its start.
+    /// The statement that begins exactly at `address`.
     pub fn statement_at(&self, address: u64) -> Option<SourceLoc> {
         let row = self.row_at(address)?;
         (row.address == address && row.statement).then(|| self.location(row))

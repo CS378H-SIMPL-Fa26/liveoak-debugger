@@ -55,18 +55,15 @@ enum StepKind {
 
 /// Where a source step began.
 struct Origin {
-    /// The line it was on; `None` outside the program's source.
+    /// The line it was on.
     line: Option<SourceLoc>,
-    /// Its frame's base pointer. LiveOak debug builds keep `rbp` as the frame
-    /// pointer and begin statements only once it is set up, so at a statement
-    /// it identifies the frame.
+    /// Its frame's base pointer.
     frame: u64,
 }
 
 impl Origin {
     /// Whether a step that has reached the statement `here`, in the frame
-    /// whose base pointer is `frame`, ends there: on another line or in
-    /// another frame, except that `next` runs deeper frames to completion.
+    /// whose base pointer is `frame`, ends there.
     fn stops_at(&self, kind: StepKind, here: &SourceLoc, frame: u64) -> bool {
         // The stack grows toward lower addresses.
         let deeper = frame < self.frame;
@@ -306,7 +303,7 @@ impl<P: Process> Engine<P> {
     }
 
     /// Runs a call that a step has just entered, with its stack pointer at
-    /// `entry_rsp`, until it returns to `ret`..
+    /// `entry_rsp`, until it returns to `ret`.
     fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
         self.breakpoints.add_internal(ret);
         let stop = self.run_to_return(ret, entry_rsp);
