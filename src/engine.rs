@@ -2,6 +2,7 @@
 
 use nix::errno::Errno;
 
+use crate::arch;
 use crate::breakpoints::Breakpoints;
 use crate::command::{Command, Location};
 use crate::debug_info::DebugInfo;
@@ -175,10 +176,37 @@ impl<P: Process> Engine<P> {
 
     /// Lets the debuggee run until its next stop.
     fn resume(&mut self) -> Result<Event> {
-        self.process.cont()?;
         self.state = State::Running;
-        let stop = self.process.wait()?;
+        let stop = self.cont()?;
         self.report(stop)
+    }
+
+    /// Runs the debuggee to its next stop with every breakpoint's trap
+    /// planted.
+    fn cont(&mut self) -> Result<Stop> {
+        if self.breakpoints.has_site(self.process.regs()?.rip) {
+            self.process.step()?;
+            let stop = self.process.wait()?;
+            if stop != Stop::Trapped || self.breakpoints.has_site(self.process.regs()?.rip) {
+                return Ok(stop);
+            }
+        }
+        self.breakpoints.plant(&mut self.process)?;
+        self.process.cont()?;
+        let stop = self.process.wait()?;
+        match stop {
+            Stop::Exited(_) | Stop::Killed(_) => self.breakpoints.forget_planted(),
+            Stop::Trapped | Stop::Signaled(_) => self.breakpoints.unplant(&mut self.process)?,
+        }
+        if stop == Stop::Trapped {
+            let mut regs = self.process.regs()?;
+            let trap = arch::trap_address(regs.rip);
+            if self.breakpoints.has_site(trap) {
+                regs.rip = trap;
+                self.process.set_regs(&regs)?;
+            }
+        }
+        Ok(stop)
     }
 
     /// `run` starts the debuggee once.
@@ -219,6 +247,10 @@ impl<P: Process> Engine<P> {
                 return self.report(stop);
             }
             let current = self.process.regs()?;
+            // As in gdb, a step that reaches a breakpoint stops there.
+            if self.breakpoints.user_at(current.rip).is_some() {
+                return self.report(stop);
+            }
             if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
@@ -230,11 +262,14 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, stop: Stop) -> Result<Event> {
         Ok(match stop {
-            // No breakpoints or watchpoints exist yet, so a trap is always
-            // the end of a single step.
+            // A step or a trap; either way, a user breakpoint here is hit.
             Stop::Trapped => {
                 let pc = self.process.regs()?.rip;
-                Event::Stopped(self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
+                let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
+                match self.breakpoints.user_at(pc) {
+                    Some(n) => Event::BreakpointHit { n, loc },
+                    None => Event::Stopped(loc),
+                }
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
@@ -251,7 +286,7 @@ impl<P: Process> Engine<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::io::Cursor;
 
     use nix::sys::signal::Signal;
@@ -263,19 +298,43 @@ mod tests {
     use crate::transcript::SourceLoc;
 
     /// A debuggee that reaches the next scripted stop on every resume, with
-    /// the instruction pointer given alongside it.
+    /// the instruction pointer given alongside it. Its code is all `nop`s
+    /// until something writes over them.
+    #[derive(Default)]
     struct Scripted {
         stops: VecDeque<(Stop, u64)>,
         rip: u64,
+        memory: HashMap<u64, u8>,
+        /// The addresses holding a trap at each `cont`.
+        traps_at_cont: Vec<Vec<u64>>,
+    }
+
+    impl Scripted {
+        fn traps(&self) -> Vec<u64> {
+            let mut traps: Vec<u64> = self
+                .memory
+                .iter()
+                .filter(|&(_, &byte)| byte == arch::TRAP)
+                .map(|(&address, _)| address)
+                .collect();
+            traps.sort_unstable();
+            traps
+        }
     }
 
     impl Process for Scripted {
-        fn read_mem(&mut self, _: u64, _: &mut [u8]) -> process::Result<()> {
-            unreachable!()
+        fn read_mem(&mut self, addr: u64, buf: &mut [u8]) -> process::Result<()> {
+            for (offset, byte) in buf.iter_mut().enumerate() {
+                *byte = *self.memory.get(&(addr + offset as u64)).unwrap_or(&0x90);
+            }
+            Ok(())
         }
 
-        fn write_mem(&mut self, _: u64, _: &[u8]) -> process::Result<()> {
-            unreachable!()
+        fn write_mem(&mut self, addr: u64, data: &[u8]) -> process::Result<()> {
+            for (offset, &byte) in data.iter().enumerate() {
+                self.memory.insert(addr + offset as u64, byte);
+            }
+            Ok(())
         }
 
         fn regs(&mut self) -> process::Result<Regs> {
@@ -285,8 +344,9 @@ mod tests {
             })
         }
 
-        fn set_regs(&mut self, _: &Regs) -> process::Result<()> {
-            unreachable!()
+        fn set_regs(&mut self, regs: &Regs) -> process::Result<()> {
+            self.rip = regs.rip;
+            Ok(())
         }
 
         fn debug_reg(&mut self, _: usize) -> process::Result<u64> {
@@ -298,7 +358,9 @@ mod tests {
         }
 
         fn cont(&mut self) -> process::Result<()> {
-            unreachable!()
+            let traps = self.traps();
+            self.traps_at_cont.push(traps);
+            Ok(())
         }
 
         fn step(&mut self) -> process::Result<()> {
@@ -353,6 +415,7 @@ mod tests {
         let process = Scripted {
             stops: stops.into_iter().collect(),
             rip: 0x1000,
+            ..Scripted::default()
         };
         Engine {
             state: State::Running,
@@ -470,6 +533,51 @@ mod tests {
         assert_eq!(
             engine.execute(&Command::Delete(1)),
             Err(Error::NoBreakpoint(1))
+        );
+    }
+
+    #[test]
+    fn continue_plants_traps_reports_the_hit_and_steps_off_it_to_resume() {
+        let mut engine = running([
+            // The trap at 0x1004 fires, leaving `rip` past it.
+            (Stop::Trapped, 0x1005),
+            // Stepping off the breakpoint, then running to the end.
+            (Stop::Trapped, 0x1008),
+            (Stop::Exited(0), 0),
+        ]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:3\ncontinue\ncontinue\n"),
+            "Breakpoint 1 at a.lo:3 (main)\n\
+             Hit breakpoint 1: a.lo:3\n\
+             Debuggee exited with code 0\n"
+        );
+        assert_eq!(engine.process.traps_at_cont, [vec![0x1004], vec![0x1004]]);
+    }
+
+    #[test]
+    fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
+        let mut engine = running([(Stop::Trapped, 0x1005)]);
+        engine.process.memory.insert(0x1004, 0x55);
+        transcript(&mut engine, "break a.lo:3\ncontinue\n");
+        assert_eq!(engine.process.rip, 0x1004);
+        assert_eq!(engine.process.memory[&0x1004], 0x55);
+    }
+
+    #[test]
+    fn a_step_that_reaches_a_breakpoint_reports_the_hit() {
+        let mut engine = running([
+            (Stop::Trapped, 0x1004),
+            (Stop::Trapped, 0x1002),
+            (Stop::Trapped, 0x1004),
+        ]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:3\nstepi\n"),
+            "Breakpoint 1 at a.lo:3 (main)\nHit breakpoint 1: a.lo:3\n"
+        );
+        engine.process.rip = 0x1000;
+        assert_eq!(
+            transcript(&mut engine, "next\n"),
+            "Hit breakpoint 1: a.lo:3\n"
         );
     }
 }
