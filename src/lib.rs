@@ -6,6 +6,7 @@
 pub mod arch;
 pub mod breakpoints;
 pub mod command;
+pub mod debug_info;
 pub mod elf;
 pub mod engine;
 pub mod frontend;

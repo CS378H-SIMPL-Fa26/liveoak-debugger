@@ -7,11 +7,11 @@ fn stops(command: &str, expected: &[u32]) {
         .expect("set LIVEOAK_STEPPING_BINARY to a -g build of tests/fixtures/stepping.lo");
     let executable =
         liveoak_debugger::elf::Executable::load(std::path::Path::new(&binary)).unwrap();
-    let lines = liveoak_debugger::line_table::LineTable::read(&executable.dwarf).unwrap();
+    let debug = liveoak_debugger::debug_info::DebugInfo::read(&executable.dwarf).unwrap();
     let process =
         liveoak_debugger::process::ptrace::PtraceProcess::launch(std::path::Path::new(&binary))
             .unwrap();
-    let mut engine = liveoak_debugger::engine::Engine::new(process, lines);
+    let mut engine = liveoak_debugger::engine::Engine::new(process, debug);
     let commands = format!(
         "{}continue\n",
         format!("{command}\n").repeat(expected.len())

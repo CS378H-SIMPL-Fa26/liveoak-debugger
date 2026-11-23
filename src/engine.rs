@@ -2,8 +2,9 @@
 
 use nix::errno::Errno;
 
-use crate::command::Command;
-use crate::line_table::LineTable;
+use crate::breakpoints::Breakpoints;
+use crate::command::{Command, Location};
+use crate::debug_info::DebugInfo;
 use crate::process::{Process, Stop};
 use crate::transcript::{Event, SourceLoc};
 
@@ -16,6 +17,14 @@ pub enum Error {
     NoLineInfo(u64),
     #[error("this debugger has already started the program")]
     AlreadyStarted,
+    #[error("function \"{0}\" not defined")]
+    NoFunction(String),
+    #[error("no line {line} in file \"{file}\"")]
+    NoLine { file: String, line: u32 },
+    #[error("no LiveOak code at address {0:#x}")]
+    NotInProgram(u64),
+    #[error("no breakpoint number {0}")]
+    NoBreakpoint(u32),
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -70,19 +79,23 @@ impl Origin {
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
-    lines: LineTable,
+    debug: DebugInfo,
     state: State,
+    breakpoints: Breakpoints,
+    /// The number the next breakpoint or watchpoint gets.
+    next_number: u32,
 }
 
 impl<P: Process> Engine<P> {
     /// Takes a debuggee that has been launched and is stopped before its
-    /// first instruction, so breakpoints can be set before `run`, and the
-    /// line table of its executable.
-    pub fn new(process: P, lines: LineTable) -> Self {
+    /// first instruction.
+    pub fn new(process: P, debug: DebugInfo) -> Self {
         Self {
             process,
-            lines,
+            debug,
             state: State::Loaded,
+            breakpoints: Breakpoints::default(),
+            next_number: 1,
         }
     }
 
@@ -100,8 +113,64 @@ impl<P: Process> Engine<P> {
                 self.require_running()?;
                 Ok(vec![self.resume()?])
             }
+            Command::Break(location) => Ok(vec![self.set_breakpoint(location)?]),
+            Command::Delete(number) => {
+                if !self.breakpoints.delete(*number) {
+                    return Err(Error::NoBreakpoint(*number));
+                }
+                Ok(vec![])
+            }
             _ => Err(Error::Unimplemented),
         }
+    }
+
+    /// Resolves `location` to the addresses a breakpoint traps at and the
+    /// line the first of them is on.
+    fn set_breakpoint(&mut self, location: &Location) -> Result<Event> {
+        let DebugInfo { lines, subprograms } = &self.debug;
+        let (addresses, loc) = match location {
+            Location::Function(name) => {
+                let addresses: Vec<u64> = subprograms
+                    .named(name)
+                    .filter_map(|subprogram| lines.function_entry(subprogram.range.clone()))
+                    .collect();
+                let first = *addresses
+                    .first()
+                    .ok_or_else(|| Error::NoFunction(name.clone()))?;
+                (
+                    addresses,
+                    lines.line_of(first).ok_or(Error::NoLineInfo(first))?,
+                )
+            }
+            Location::Line { file, line } => {
+                let (address, loc) =
+                    lines.line_start(file, *line).ok_or_else(|| Error::NoLine {
+                        file: file.clone(),
+                        line: *line,
+                    })?;
+                (vec![address], loc)
+            }
+            Location::Address(address) => (
+                vec![*address],
+                lines
+                    .line_of(*address)
+                    .ok_or(Error::NotInProgram(*address))?,
+            ),
+        };
+        let function = subprograms
+            .containing(addresses[0])
+            .filter(|subprogram| !subprogram.external)
+            .ok_or(Error::NotInProgram(addresses[0]))?
+            .name
+            .clone();
+        let number = self.next_number;
+        self.next_number += 1;
+        self.breakpoints.add(number, addresses);
+        Ok(Event::BreakpointSet {
+            n: number,
+            loc,
+            function,
+        })
     }
 
     /// Lets the debuggee run until its next stop.
@@ -140,7 +209,7 @@ impl<P: Process> Engine<P> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
-            line: self.lines.line_of(start.rip),
+            line: self.debug.lines.line_of(start.rip),
             frame: start.rbp,
         };
         loop {
@@ -150,7 +219,7 @@ impl<P: Process> Engine<P> {
                 return self.report(stop);
             }
             let current = self.process.regs()?;
-            if let Some(here) = self.lines.statement_at(current.rip)
+            if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
                 return Ok(Event::Stopped(here));
@@ -165,7 +234,7 @@ impl<P: Process> Engine<P> {
             // the end of a single step.
             Stop::Trapped => {
                 let pc = self.process.regs()?.rip;
-                Event::Stopped(self.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
+                Event::Stopped(self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
@@ -190,6 +259,7 @@ mod tests {
     use super::*;
     use crate::frontend::run_batch;
     use crate::process::{self, Regs};
+    use crate::subprograms::Subprogram;
     use crate::transcript::SourceLoc;
 
     /// A debuggee that reaches the next scripted stop on every resume, with
@@ -249,16 +319,44 @@ mod tests {
         }
     }
 
+    fn subprogram(name: &str, range: std::ops::Range<u64>, external: bool) -> Subprogram {
+        Subprogram {
+            name: name.into(),
+            range,
+            external,
+        }
+    }
+
+    /// `main` covers lines 2 and 3, `bump` line 6, and the C entry point,
+    /// also named `main`, has no lines.
+    fn program() -> DebugInfo {
+        DebugInfo {
+            lines: [
+                (0x1000..0x1004, loc(2)),
+                (0x1004..0x1010, loc(3)),
+                (0x1010..0x1020, loc(6)),
+            ]
+            .into_iter()
+            .collect(),
+            subprograms: [
+                subprogram("main", 0x1000..0x1010, false),
+                subprogram("bump", 0x1010..0x1020, false),
+                subprogram("main", 0x2000..0x2010, true),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
     /// An engine whose debuggee is being run, stopped at line 2.
     fn running(stops: impl IntoIterator<Item = (Stop, u64)>) -> Engine<Scripted> {
-        let lines = [(0x1000..0x1004, loc(2)), (0x1004..0x1010, loc(3))];
         let process = Scripted {
             stops: stops.into_iter().collect(),
             rip: 0x1000,
         };
         Engine {
             state: State::Running,
-            ..Engine::new(process, lines.into_iter().collect())
+            ..Engine::new(process, program())
         }
     }
 
@@ -318,6 +416,60 @@ mod tests {
         assert_eq!(
             engine.execute(&Command::StepInstruction),
             Err(Error::NoLineInfo(0x2000))
+        );
+    }
+
+    #[test]
+    fn break_reports_where_each_location_resolves_and_numbers_them_in_order() {
+        let mut engine = running([]);
+        assert_eq!(
+            transcript(
+                &mut engine,
+                "break a.lo:3\nbreak bump\nbreak *0x1004\nbreak main\nbreak a.lo:4\n"
+            ),
+            "Breakpoint 1 at a.lo:3 (main)\n\
+             Breakpoint 2 at a.lo:6 (bump)\n\
+             Breakpoint 3 at a.lo:3 (main)\n\
+             Breakpoint 4 at a.lo:2 (main)\n\
+             Breakpoint 5 at a.lo:6 (bump)\n"
+        );
+    }
+
+    #[test]
+    fn break_refuses_locations_outside_the_program() {
+        let mut engine = running([]);
+        let mut set = |location| engine.execute(&Command::Break(location));
+        assert_eq!(
+            set(Location::Function("missing".into())),
+            Err(Error::NoFunction("missing".into()))
+        );
+        assert_eq!(
+            set(Location::Line {
+                file: "a.lo".into(),
+                line: 7
+            }),
+            Err(Error::NoLine {
+                file: "a.lo".into(),
+                line: 7
+            })
+        );
+        // The C entry point's code has no source lines.
+        assert_eq!(
+            set(Location::Address(0x2004)),
+            Err(Error::NotInProgram(0x2004))
+        );
+    }
+
+    #[test]
+    fn delete_removes_a_breakpoint_once_and_numbers_are_not_reused() {
+        let mut engine = running([]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:2\ndelete 1\nbreak a.lo:3\n"),
+            "Breakpoint 1 at a.lo:2 (main)\nBreakpoint 2 at a.lo:3 (main)\n"
+        );
+        assert_eq!(
+            engine.execute(&Command::Delete(1)),
+            Err(Error::NoBreakpoint(1))
         );
     }
 }
