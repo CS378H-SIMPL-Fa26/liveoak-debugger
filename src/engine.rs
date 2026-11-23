@@ -6,7 +6,7 @@ use crate::arch;
 use crate::breakpoints::Breakpoints;
 use crate::command::{Command, Location};
 use crate::debug_info::DebugInfo;
-use crate::process::{Process, Stop};
+use crate::process::{Process, Regs, Stop};
 use crate::transcript::{Event, SourceLoc};
 
 /// Why a command failed.
@@ -240,21 +240,94 @@ impl<P: Process> Engine<P> {
             line: self.debug.lines.line_of(start.rip),
             frame: start.rbp,
         };
+        let mut previous = start;
         loop {
             self.process.step()?;
             let stop = self.process.wait()?;
             if stop != Stop::Trapped {
                 return self.report(stop);
             }
-            let current = self.process.regs()?;
+            let mut current = self.process.regs()?;
             // As in gdb, a step that reaches a breakpoint stops there.
             if self.breakpoints.user_at(current.rip).is_some() {
                 return self.report(stop);
+            }
+            if let Some(ret) = self.entered_call(&previous, &current)?
+                && self.finishes(kind, &origin, current.rip)
+            {
+                if let Some(stop) = self.finish_call(ret, current.rsp)? {
+                    return self.report(stop);
+                }
+                current = self.process.regs()?;
+                if self.breakpoints.user_at(current.rip).is_some() {
+                    return self.report(Stop::Trapped);
+                }
             }
             if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
                 return Ok(Event::Stopped(here));
+            }
+            previous = current;
+        }
+    }
+
+    /// The return address, if the step from `previous` to `current` executed
+    /// a call.
+    fn entered_call(&mut self, previous: &Regs, current: &Regs) -> Result<Option<u64>> {
+        // Most instructions leave the stack alone; read it only after one
+        // pushed a word.
+        if current.rsp != previous.rsp.wrapping_sub(8) {
+            return Ok(None);
+        }
+        let mut top = [0; 8];
+        self.process.read_mem(current.rsp, &mut top)?;
+        Ok(arch::pushed_return(
+            previous.rip,
+            previous.rsp,
+            current.rip,
+            current.rsp,
+            u64::from_le_bytes(top),
+        ))
+    }
+
+    /// Whether a step runs the call it just entered, at `callee`, to its
+    /// return rather than stepping through it.
+    fn finishes(&self, kind: StepKind, origin: &Origin, callee: u64) -> bool {
+        let program = self
+            .debug
+            .subprograms
+            .containing(callee)
+            .is_some_and(|subprogram| !subprogram.external);
+        match kind {
+            StepKind::Over if origin.line.is_some() => true,
+            StepKind::Over | StepKind::Into => !program,
+        }
+    }
+
+    /// Runs a call that a step has just entered, with its stack pointer at
+    /// `entry_rsp`, until it returns to `ret`..
+    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+        self.breakpoints.add_internal(ret);
+        let stop = self.run_to_return(ret, entry_rsp);
+        self.breakpoints.clear_internal();
+        stop
+    }
+
+    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+        loop {
+            let stop = self.cont()?;
+            if stop != Stop::Trapped {
+                return Ok(Some(stop));
+            }
+            let regs = self.process.regs()?;
+            // A recursive call returns to the same address while its caller's
+            // frame is still on the stack, below the one this call returns to.
+            if regs.rip == ret && regs.rsp > entry_rsp {
+                return Ok(None);
+            }
+            if self.breakpoints.user_at(regs.rip).is_some() {
+                return Ok(Some(stop));
             }
         }
     }
