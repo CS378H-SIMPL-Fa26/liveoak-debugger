@@ -31,6 +31,8 @@ struct Row {
     file: u32,
     line: u32,
     statement: bool,
+    /// The first instruction past the function's frame setup.
+    prologue_end: bool,
 }
 
 impl Row {
@@ -40,6 +42,7 @@ impl Row {
             file: 0,
             line: 0,
             statement: false,
+            prologue_end: false,
         }
     }
 }
@@ -77,6 +80,7 @@ impl LineTable {
                             file,
                             line,
                             statement: row.is_stmt(),
+                            prologue_end: row.prologue_end(),
                         }
                     }
                     _ => Row::gap(row.address()),
@@ -109,6 +113,31 @@ impl LineTable {
         self.row_at(address).map(|row| self.location(row))
     }
 
+    /// Where a breakpoint on the function whose code is `range` goes.
+    pub fn function_entry(&self, range: Range<u64>) -> Option<u64> {
+        let start = self.rows.partition_point(|row| row.address < range.start);
+        let end = self.rows.partition_point(|row| row.address < range.end);
+        let rows = &self.rows[start..end];
+        rows.iter()
+            .find(|row| row.prologue_end)
+            .or_else(|| rows.iter().find(|row| row.statement))
+            .map(|row| row.address)
+    }
+
+    /// Where a breakpoint on `file:line` goes, with the line it lands on.
+    pub fn line_start(&self, file: &str, line: u32) -> Option<(u64, SourceLoc)> {
+        let file = base_name(file);
+        let candidates = || {
+            self.rows.iter().filter(move |row| {
+                row.statement && row.line >= line && self.files[row.file as usize] == file
+            })
+        };
+        let line = candidates().map(|row| row.line).min()?;
+        // The rows are in address order, so the first is the lowest address.
+        let row = candidates().find(|row| row.line == line)?;
+        Some((row.address, self.location(row)))
+    }
+
     /// The statement that begins exactly at `address`: a row that starts
     /// there and is marked `is_stmt`. Steps stop only at these. A lookup by
     /// nearest row would take every instruction of a statement for its start.
@@ -129,6 +158,7 @@ impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
                 file,
                 line: loc.line,
                 statement: true,
+                prologue_end: false,
             });
             table.end_sequence(range.end);
         }
@@ -222,6 +252,31 @@ mod tests {
             .collect();
         assert_eq!(table.line_of(0x1f), Some(loc(2)));
         assert_eq!(table.line_of(0x20), Some(loc(3)));
+    }
+
+    #[test]
+    fn a_line_breakpoint_lands_on_the_next_line_with_a_statement() {
+        let table: LineTable = [
+            (0x20..0x30, loc(5)),
+            (0x10..0x18, loc(2)),
+            (0x30..0x34, loc(5)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(table.line_start("a.lo", 2), Some((0x10, loc(2))));
+        assert_eq!(table.line_start("a.lo", 3), Some((0x20, loc(5))));
+        assert_eq!(table.line_start("src/a.lo", 5), Some((0x20, loc(5))));
+        assert_eq!(table.line_start("a.lo", 6), None);
+        assert_eq!(table.line_start("b.lo", 2), None);
+    }
+
+    #[test]
+    fn a_function_without_prologue_end_is_entered_at_its_first_statement() {
+        let table: LineTable = [(0x10..0x18, loc(2)), (0x20..0x30, loc(5))]
+            .into_iter()
+            .collect();
+        assert_eq!(table.function_entry(0x18..0x40), Some(0x20));
+        assert_eq!(table.function_entry(0x30..0x40), None);
     }
 
     #[test]
