@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use nix::errno::Errno;
+use nix::libc::c_long;
 use nix::sys::personality::{self, Persona};
 use nix::sys::ptrace;
 use nix::sys::signal::{Signal, kill};
@@ -54,15 +55,62 @@ impl PtraceProcess {
     fn pid(&self) -> Result<Pid> {
         self.pid.ok_or(Errno::ESRCH)
     }
+
+    /// The aligned word of debuggee memory at `addr`.
+    fn peek(&self, addr: u64) -> Result<[u8; WORD]> {
+        let word = ptrace::read(self.pid()?, addr as ptrace::AddressType)?;
+        Ok(word.to_ne_bytes())
+    }
+
+    fn poke(&self, addr: u64, word: [u8; WORD]) -> Result<()> {
+        ptrace::write(
+            self.pid()?,
+            addr as ptrace::AddressType,
+            c_long::from_ne_bytes(word),
+        )
+    }
+}
+
+/// ptrace moves debuggee memory one machine word at a time.
+const WORD: usize = size_of::<c_long>();
+
+/// The aligned words that cover `len` bytes from `addr`, each with the range
+/// of those bytes it holds.
+fn words(addr: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize, usize)> {
+    let mut done = 0;
+    std::iter::from_fn(move || {
+        if done == len {
+            return None;
+        }
+        let at = addr + done as u64;
+        let within = (at % WORD as u64) as usize;
+        let count = (WORD - within).min(len - done);
+        let item = (at - within as u64, within, done, count);
+        done += count;
+        Some(item)
+    })
 }
 
 impl Process for PtraceProcess {
-    fn read_mem(&mut self, _addr: u64, _buf: &mut [u8]) -> Result<()> {
-        todo!()
+    fn read_mem(&mut self, addr: u64, buf: &mut [u8]) -> Result<()> {
+        for (word, within, at, count) in words(addr, buf.len()) {
+            buf[at..at + count].copy_from_slice(&self.peek(word)?[within..within + count]);
+        }
+        Ok(())
     }
 
-    fn write_mem(&mut self, _addr: u64, _data: &[u8]) -> Result<()> {
-        todo!()
+    /// A partial word keeps the debuggee's other bytes in it.
+    fn write_mem(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        for (word, within, at, count) in words(addr, data.len()) {
+            let mut bytes = if count == WORD {
+                [0; WORD]
+            } else {
+                self.peek(word)?
+            };
+            bytes[within..within + count].copy_from_slice(&data[at..at + count]);
+            self.poke(word, bytes)?;
+        }
+        Ok(())
     }
 
     fn regs(&mut self) -> Result<Regs> {
@@ -89,8 +137,29 @@ impl Process for PtraceProcess {
         })
     }
 
-    fn set_regs(&mut self, _regs: &Regs) -> Result<()> {
-        todo!()
+    /// Registers outside [`Regs`] keep their values.
+    fn set_regs(&mut self, regs: &Regs) -> Result<()> {
+        let pid = self.pid()?;
+        let mut all = ptrace::getregs(pid)?;
+        all.rax = regs.rax;
+        all.rbx = regs.rbx;
+        all.rcx = regs.rcx;
+        all.rdx = regs.rdx;
+        all.rsi = regs.rsi;
+        all.rdi = regs.rdi;
+        all.rbp = regs.rbp;
+        all.rsp = regs.rsp;
+        all.r8 = regs.r8;
+        all.r9 = regs.r9;
+        all.r10 = regs.r10;
+        all.r11 = regs.r11;
+        all.r12 = regs.r12;
+        all.r13 = regs.r13;
+        all.r14 = regs.r14;
+        all.r15 = regs.r15;
+        all.rip = regs.rip;
+        all.eflags = regs.eflags;
+        ptrace::setregs(pid, all)
     }
 
     fn debug_reg(&mut self, _index: usize) -> Result<u64> {

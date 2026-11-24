@@ -2,9 +2,11 @@
 
 use nix::errno::Errno;
 
-use crate::command::Command;
-use crate::line_table::LineTable;
-use crate::process::{Process, Stop};
+use crate::arch;
+use crate::breakpoints::Breakpoints;
+use crate::command::{Command, Location};
+use crate::debug_info::DebugInfo;
+use crate::process::{Process, Regs, Stop};
 use crate::transcript::{Event, SourceLoc};
 
 /// Why a command failed.
@@ -16,6 +18,14 @@ pub enum Error {
     NoLineInfo(u64),
     #[error("this debugger has already started the program")]
     AlreadyStarted,
+    #[error("function \"{0}\" not defined")]
+    NoFunction(String),
+    #[error("no line {line} in file \"{file}\"")]
+    NoLine { file: String, line: u32 },
+    #[error("no LiveOak code at address {0:#x}")]
+    NotInProgram(u64),
+    #[error("no breakpoint number {0}")]
+    NoBreakpoint(u32),
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -45,18 +55,15 @@ enum StepKind {
 
 /// Where a source step began.
 struct Origin {
-    /// The line it was on; `None` outside the program's source.
+    /// The line it was on.
     line: Option<SourceLoc>,
-    /// Its frame's base pointer. LiveOak debug builds keep `rbp` as the frame
-    /// pointer and begin statements only once it is set up, so at a statement
-    /// it identifies the frame.
+    /// Its frame's base pointer.
     frame: u64,
 }
 
 impl Origin {
     /// Whether a step that has reached the statement `here`, in the frame
-    /// whose base pointer is `frame`, ends there: on another line or in
-    /// another frame, except that `next` runs deeper frames to completion.
+    /// whose base pointer is `frame`, ends there.
     fn stops_at(&self, kind: StepKind, here: &SourceLoc, frame: u64) -> bool {
         // The stack grows toward lower addresses.
         let deeper = frame < self.frame;
@@ -70,19 +77,23 @@ impl Origin {
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
-    lines: LineTable,
+    debug: DebugInfo,
     state: State,
+    breakpoints: Breakpoints,
+    /// The number the next breakpoint or watchpoint gets.
+    next_number: u32,
 }
 
 impl<P: Process> Engine<P> {
     /// Takes a debuggee that has been launched and is stopped before its
-    /// first instruction, so breakpoints can be set before `run`, and the
-    /// line table of its executable.
-    pub fn new(process: P, lines: LineTable) -> Self {
+    /// first instruction.
+    pub fn new(process: P, debug: DebugInfo) -> Self {
         Self {
             process,
-            lines,
+            debug,
             state: State::Loaded,
+            breakpoints: Breakpoints::default(),
+            next_number: 1,
         }
     }
 
@@ -100,16 +111,99 @@ impl<P: Process> Engine<P> {
                 self.require_running()?;
                 Ok(vec![self.resume()?])
             }
+            Command::Break(location) => Ok(vec![self.set_breakpoint(location)?]),
+            Command::Delete(number) => {
+                if !self.breakpoints.delete(*number) {
+                    return Err(Error::NoBreakpoint(*number));
+                }
+                Ok(vec![])
+            }
             _ => Err(Error::Unimplemented),
         }
     }
 
+    /// Resolves `location` to the addresses a breakpoint traps at and the
+    /// line the first of them is on.
+    fn set_breakpoint(&mut self, location: &Location) -> Result<Event> {
+        let DebugInfo { lines, subprograms } = &self.debug;
+        let (addresses, loc) = match location {
+            Location::Function(name) => {
+                let addresses: Vec<u64> = subprograms
+                    .named(name)
+                    .filter_map(|subprogram| lines.function_entry(subprogram.range.clone()))
+                    .collect();
+                let first = *addresses
+                    .first()
+                    .ok_or_else(|| Error::NoFunction(name.clone()))?;
+                (
+                    addresses,
+                    lines.line_of(first).ok_or(Error::NoLineInfo(first))?,
+                )
+            }
+            Location::Line { file, line } => {
+                let (address, loc) =
+                    lines.line_start(file, *line).ok_or_else(|| Error::NoLine {
+                        file: file.clone(),
+                        line: *line,
+                    })?;
+                (vec![address], loc)
+            }
+            Location::Address(address) => (
+                vec![*address],
+                lines
+                    .line_of(*address)
+                    .ok_or(Error::NotInProgram(*address))?,
+            ),
+        };
+        let function = subprograms
+            .containing(addresses[0])
+            .filter(|subprogram| !subprogram.external)
+            .ok_or(Error::NotInProgram(addresses[0]))?
+            .name
+            .clone();
+        let number = self.next_number;
+        self.next_number += 1;
+        self.breakpoints.add(number, addresses);
+        Ok(Event::BreakpointSet {
+            n: number,
+            loc,
+            function,
+        })
+    }
+
     /// Lets the debuggee run until its next stop.
     fn resume(&mut self) -> Result<Event> {
-        self.process.cont()?;
         self.state = State::Running;
-        let stop = self.process.wait()?;
+        let stop = self.cont()?;
         self.report(stop)
+    }
+
+    /// Runs the debuggee to its next stop with every breakpoint's trap
+    /// planted.
+    fn cont(&mut self) -> Result<Stop> {
+        if self.breakpoints.has_site(self.process.regs()?.rip) {
+            self.process.step()?;
+            let stop = self.process.wait()?;
+            if stop != Stop::Trapped || self.breakpoints.has_site(self.process.regs()?.rip) {
+                return Ok(stop);
+            }
+        }
+        self.breakpoints.plant(&mut self.process)?;
+        self.process.cont()?;
+        let stop = self.process.wait()?;
+        match stop {
+            Stop::Exited(_) | Stop::Killed(_) => self.breakpoints.forget_planted(),
+            Stop::Trapped | Stop::Signaled(_) => self.breakpoints.unplant(&mut self.process)?,
+        }
+        if stop == Stop::Trapped {
+            let mut regs = self.process.regs()?;
+            let trap = arch::trap_address(regs.rip);
+            if self.breakpoints.has_site(trap) {
+                regs.rip = trap;
+                self.process.set_regs(&regs)?;
+            }
+        }
+        Ok(stop)
     }
 
     /// `run` starts the debuggee once.
@@ -140,20 +234,97 @@ impl<P: Process> Engine<P> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
-            line: self.lines.line_of(start.rip),
+            line: self.debug.lines.line_of(start.rip),
             frame: start.rbp,
         };
+        let mut previous = start;
         loop {
             self.process.step()?;
             let stop = self.process.wait()?;
             if stop != Stop::Trapped {
                 return self.report(stop);
             }
-            let current = self.process.regs()?;
-            if let Some(here) = self.lines.statement_at(current.rip)
+            let mut current = self.process.regs()?;
+            // As in gdb, a step that reaches a breakpoint stops there.
+            if self.breakpoints.user_at(current.rip).is_some() {
+                return self.report(stop);
+            }
+            if let Some(ret) = self.entered_call(&previous, &current)?
+                && self.finishes(kind, &origin, current.rip)
+            {
+                if let Some(stop) = self.finish_call(ret, current.rsp)? {
+                    return self.report(stop);
+                }
+                current = self.process.regs()?;
+                if self.breakpoints.user_at(current.rip).is_some() {
+                    return self.report(Stop::Trapped);
+                }
+            }
+            if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
                 return Ok(Event::Stopped(here));
+            }
+            previous = current;
+        }
+    }
+
+    /// The return address, if the step from `previous` to `current` executed
+    /// a call.
+    fn entered_call(&mut self, previous: &Regs, current: &Regs) -> Result<Option<u64>> {
+        // Most instructions leave the stack alone; read it only after one
+        // pushed a word.
+        if current.rsp != previous.rsp.wrapping_sub(8) {
+            return Ok(None);
+        }
+        let mut top = [0; 8];
+        self.process.read_mem(current.rsp, &mut top)?;
+        Ok(arch::pushed_return(
+            previous.rip,
+            previous.rsp,
+            current.rip,
+            current.rsp,
+            u64::from_le_bytes(top),
+        ))
+    }
+
+    /// Whether a step runs the call it just entered, at `callee`, to its
+    /// return rather than stepping through it.
+    fn finishes(&self, kind: StepKind, origin: &Origin, callee: u64) -> bool {
+        let program = self
+            .debug
+            .subprograms
+            .containing(callee)
+            .is_some_and(|subprogram| !subprogram.external);
+        match kind {
+            StepKind::Over if origin.line.is_some() => true,
+            StepKind::Over | StepKind::Into => !program,
+        }
+    }
+
+    /// Runs a call that a step has just entered, with its stack pointer at
+    /// `entry_rsp`, until it returns to `ret`.
+    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+        self.breakpoints.add_internal(ret);
+        let stop = self.run_to_return(ret, entry_rsp);
+        self.breakpoints.clear_internal();
+        stop
+    }
+
+    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+        loop {
+            let stop = self.cont()?;
+            if stop != Stop::Trapped {
+                return Ok(Some(stop));
+            }
+            let regs = self.process.regs()?;
+            // A recursive call returns to the same address while its caller's
+            // frame is still on the stack, below the one this call returns to.
+            if regs.rip == ret && regs.rsp > entry_rsp {
+                return Ok(None);
+            }
+            if self.breakpoints.user_at(regs.rip).is_some() {
+                return Ok(Some(stop));
             }
         }
     }
@@ -161,11 +332,14 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, stop: Stop) -> Result<Event> {
         Ok(match stop {
-            // No breakpoints or watchpoints exist yet, so a trap is always
-            // the end of a single step.
+            // A step or a trap; either way, a user breakpoint here is hit.
             Stop::Trapped => {
                 let pc = self.process.regs()?.rip;
-                Event::Stopped(self.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?)
+                let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
+                match self.breakpoints.user_at(pc) {
+                    Some(n) => Event::BreakpointHit { n, loc },
+                    None => Event::Stopped(loc),
+                }
             }
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
@@ -182,7 +356,7 @@ impl<P: Process> Engine<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::io::Cursor;
 
     use nix::sys::signal::Signal;
@@ -190,22 +364,47 @@ mod tests {
     use super::*;
     use crate::frontend::run_batch;
     use crate::process::{self, Regs};
+    use crate::subprograms::Subprogram;
     use crate::transcript::SourceLoc;
 
     /// A debuggee that reaches the next scripted stop on every resume, with
-    /// the instruction pointer given alongside it.
+    /// the instruction pointer given alongside it. Its code is all `nop`s
+    /// until something writes over them.
+    #[derive(Default)]
     struct Scripted {
         stops: VecDeque<(Stop, u64)>,
         rip: u64,
+        memory: HashMap<u64, u8>,
+        /// The addresses holding a trap at each `cont`.
+        traps_at_cont: Vec<Vec<u64>>,
+    }
+
+    impl Scripted {
+        fn traps(&self) -> Vec<u64> {
+            let mut traps: Vec<u64> = self
+                .memory
+                .iter()
+                .filter(|&(_, &byte)| byte == arch::TRAP)
+                .map(|(&address, _)| address)
+                .collect();
+            traps.sort_unstable();
+            traps
+        }
     }
 
     impl Process for Scripted {
-        fn read_mem(&mut self, _: u64, _: &mut [u8]) -> process::Result<()> {
-            unreachable!()
+        fn read_mem(&mut self, addr: u64, buf: &mut [u8]) -> process::Result<()> {
+            for (offset, byte) in buf.iter_mut().enumerate() {
+                *byte = *self.memory.get(&(addr + offset as u64)).unwrap_or(&0x90);
+            }
+            Ok(())
         }
 
-        fn write_mem(&mut self, _: u64, _: &[u8]) -> process::Result<()> {
-            unreachable!()
+        fn write_mem(&mut self, addr: u64, data: &[u8]) -> process::Result<()> {
+            for (offset, &byte) in data.iter().enumerate() {
+                self.memory.insert(addr + offset as u64, byte);
+            }
+            Ok(())
         }
 
         fn regs(&mut self) -> process::Result<Regs> {
@@ -215,8 +414,9 @@ mod tests {
             })
         }
 
-        fn set_regs(&mut self, _: &Regs) -> process::Result<()> {
-            unreachable!()
+        fn set_regs(&mut self, regs: &Regs) -> process::Result<()> {
+            self.rip = regs.rip;
+            Ok(())
         }
 
         fn debug_reg(&mut self, _: usize) -> process::Result<u64> {
@@ -228,7 +428,9 @@ mod tests {
         }
 
         fn cont(&mut self) -> process::Result<()> {
-            unreachable!()
+            let traps = self.traps();
+            self.traps_at_cont.push(traps);
+            Ok(())
         }
 
         fn step(&mut self) -> process::Result<()> {
@@ -249,16 +451,45 @@ mod tests {
         }
     }
 
+    fn subprogram(name: &str, range: std::ops::Range<u64>, external: bool) -> Subprogram {
+        Subprogram {
+            name: name.into(),
+            range,
+            external,
+        }
+    }
+
+    /// `main` covers lines 2 and 3, `bump` line 6, and the C entry point,
+    /// also named `main`, has no lines.
+    fn program() -> DebugInfo {
+        DebugInfo {
+            lines: [
+                (0x1000..0x1004, loc(2)),
+                (0x1004..0x1010, loc(3)),
+                (0x1010..0x1020, loc(6)),
+            ]
+            .into_iter()
+            .collect(),
+            subprograms: [
+                subprogram("main", 0x1000..0x1010, false),
+                subprogram("bump", 0x1010..0x1020, false),
+                subprogram("main", 0x2000..0x2010, true),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
     /// An engine whose debuggee is being run, stopped at line 2.
     fn running(stops: impl IntoIterator<Item = (Stop, u64)>) -> Engine<Scripted> {
-        let lines = [(0x1000..0x1004, loc(2)), (0x1004..0x1010, loc(3))];
         let process = Scripted {
             stops: stops.into_iter().collect(),
             rip: 0x1000,
+            ..Scripted::default()
         };
         Engine {
             state: State::Running,
-            ..Engine::new(process, lines.into_iter().collect())
+            ..Engine::new(process, program())
         }
     }
 
@@ -318,6 +549,105 @@ mod tests {
         assert_eq!(
             engine.execute(&Command::StepInstruction),
             Err(Error::NoLineInfo(0x2000))
+        );
+    }
+
+    #[test]
+    fn break_reports_where_each_location_resolves_and_numbers_them_in_order() {
+        let mut engine = running([]);
+        assert_eq!(
+            transcript(
+                &mut engine,
+                "break a.lo:3\nbreak bump\nbreak *0x1004\nbreak main\nbreak a.lo:4\n"
+            ),
+            "Breakpoint 1 at a.lo:3 (main)\n\
+             Breakpoint 2 at a.lo:6 (bump)\n\
+             Breakpoint 3 at a.lo:3 (main)\n\
+             Breakpoint 4 at a.lo:2 (main)\n\
+             Breakpoint 5 at a.lo:6 (bump)\n"
+        );
+    }
+
+    #[test]
+    fn break_refuses_locations_outside_the_program() {
+        let mut engine = running([]);
+        let mut set = |location| engine.execute(&Command::Break(location));
+        assert_eq!(
+            set(Location::Function("missing".into())),
+            Err(Error::NoFunction("missing".into()))
+        );
+        assert_eq!(
+            set(Location::Line {
+                file: "a.lo".into(),
+                line: 7
+            }),
+            Err(Error::NoLine {
+                file: "a.lo".into(),
+                line: 7
+            })
+        );
+        // The C entry point's code has no source lines.
+        assert_eq!(
+            set(Location::Address(0x2004)),
+            Err(Error::NotInProgram(0x2004))
+        );
+    }
+
+    #[test]
+    fn delete_removes_a_breakpoint_once_and_numbers_are_not_reused() {
+        let mut engine = running([]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:2\ndelete 1\nbreak a.lo:3\n"),
+            "Breakpoint 1 at a.lo:2 (main)\nBreakpoint 2 at a.lo:3 (main)\n"
+        );
+        assert_eq!(
+            engine.execute(&Command::Delete(1)),
+            Err(Error::NoBreakpoint(1))
+        );
+    }
+
+    #[test]
+    fn continue_plants_traps_reports_the_hit_and_steps_off_it_to_resume() {
+        let mut engine = running([
+            // The trap at 0x1004 fires, leaving `rip` past it.
+            (Stop::Trapped, 0x1005),
+            // Stepping off the breakpoint, then running to the end.
+            (Stop::Trapped, 0x1008),
+            (Stop::Exited(0), 0),
+        ]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:3\ncontinue\ncontinue\n"),
+            "Breakpoint 1 at a.lo:3 (main)\n\
+             Hit breakpoint 1: a.lo:3\n\
+             Debuggee exited with code 0\n"
+        );
+        assert_eq!(engine.process.traps_at_cont, [vec![0x1004], vec![0x1004]]);
+    }
+
+    #[test]
+    fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
+        let mut engine = running([(Stop::Trapped, 0x1005)]);
+        engine.process.memory.insert(0x1004, 0x55);
+        transcript(&mut engine, "break a.lo:3\ncontinue\n");
+        assert_eq!(engine.process.rip, 0x1004);
+        assert_eq!(engine.process.memory[&0x1004], 0x55);
+    }
+
+    #[test]
+    fn a_step_that_reaches_a_breakpoint_reports_the_hit() {
+        let mut engine = running([
+            (Stop::Trapped, 0x1004),
+            (Stop::Trapped, 0x1002),
+            (Stop::Trapped, 0x1004),
+        ]);
+        assert_eq!(
+            transcript(&mut engine, "break a.lo:3\nstepi\n"),
+            "Breakpoint 1 at a.lo:3 (main)\nHit breakpoint 1: a.lo:3\n"
+        );
+        engine.process.rip = 0x1000;
+        assert_eq!(
+            transcript(&mut engine, "next\n"),
+            "Hit breakpoint 1: a.lo:3\n"
         );
     }
 }
