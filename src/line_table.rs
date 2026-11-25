@@ -4,11 +4,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
-use gimli::{Dwarf, Reader as _};
+use gimli::{Reader as _, UnitRef};
 
 use crate::elf::Reader;
 use crate::transcript::SourceLoc;
-use crate::unit;
 
 /// The line rows of the LiveOak compilation unit, in one address-sorted
 /// array.
@@ -47,12 +46,8 @@ impl Row {
 }
 
 impl LineTable {
-    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
+    pub fn read(unit: &UnitRef<'_, Reader>) -> gimli::Result<Self> {
         let mut table = Builder::default();
-        let Some(unit) = unit::liveoak(dwarf)? else {
-            return Ok(table.finish());
-        };
-        let unit = unit.unit_ref(dwarf);
         if let Some(program) = unit.line_program.clone() {
             // This program's file indices, resolved to indices into `files`.
             let mut files = HashMap::new();

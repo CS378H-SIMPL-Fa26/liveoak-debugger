@@ -6,6 +6,16 @@ use crate::globals::Globals;
 use crate::line_table::LineTable;
 use crate::subprograms::Subprograms;
 use crate::types::Types;
+use crate::unit;
+
+/// Why the debug information cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("no LiveOak debug information (was it compiled with -g?)")]
+    NoUnit,
+    #[error("malformed debug information: {0}")]
+    Dwarf(#[from] gimli::Error),
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct DebugInfo {
@@ -18,13 +28,15 @@ pub struct DebugInfo {
 }
 
 impl DebugInfo {
-    pub fn read(executable: &Executable) -> gimli::Result<Self> {
+    pub fn read(executable: &Executable) -> Result<Self, Error> {
         let dwarf = &executable.dwarf;
+        let unit = unit::liveoak(dwarf)?.ok_or(Error::NoUnit)?;
+        let unit = unit.unit_ref(dwarf);
         Ok(Self {
-            lines: LineTable::read(dwarf)?,
-            subprograms: Subprograms::read(dwarf)?,
-            types: Types::read(dwarf)?,
-            globals: Globals::read(dwarf)?,
+            lines: LineTable::read(&unit)?,
+            subprograms: Subprograms::read(&unit)?,
+            types: Types::read(&unit)?,
+            globals: Globals::read(&unit)?,
             frames: executable.frames.clone(),
         })
     }

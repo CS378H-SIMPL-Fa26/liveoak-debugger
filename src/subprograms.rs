@@ -2,11 +2,10 @@
 
 use std::ops::Range;
 
-use gimli::{AttributeValue, DebuggingInformationEntry, Dwarf, Operation, Reader as _, UnitRef};
+use gimli::{AttributeValue, DebuggingInformationEntry, Operation, Reader as _, UnitRef};
 
 use crate::elf::Reader;
 use crate::types::{self, TypeId};
-use crate::unit;
 
 /// One function.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,11 +47,7 @@ pub struct Subprograms {
 }
 
 impl Subprograms {
-    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
-        let Some(unit) = unit::liveoak(dwarf)? else {
-            return Ok(Self::default());
-        };
-        let unit = unit.unit_ref(dwarf);
+    pub fn read(unit: &UnitRef<'_, Reader>) -> gimli::Result<Self> {
         let mut subprograms = Vec::new();
         let mut tree = unit.entries_tree(None)?;
         let mut children = tree.root()?.children();
@@ -85,13 +80,13 @@ impl Subprograms {
                 Some(AttributeValue::Flag(true))
             );
             let frame_base_is_cfa = matches!(
-                single_op(&unit, entry, gimli::DW_AT_frame_base)?,
+                single_op(unit, entry, gimli::DW_AT_frame_base)?,
                 Some(Operation::CallFrameCFA)
             );
             let mut variables = Vec::new();
             let mut entries = child.children();
             while let Some(variable) = entries.next()? {
-                if let Some(variable) = Variable::read(&unit, variable.entry())? {
+                if let Some(variable) = Variable::read(unit, variable.entry())? {
                     variables.push(variable);
                 }
             }

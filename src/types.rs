@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 
-use gimli::{AttributeValue, DebuggingInformationEntry, Dwarf, Reader as _, UnitOffset, UnitRef};
+use gimli::{AttributeValue, DebuggingInformationEntry, Reader as _, UnitOffset, UnitRef};
 
 use crate::elf::Reader;
-use crate::unit;
 
 /// A type DIE, by its offset in the LiveOak unit.
 pub type TypeId = UnitOffset<usize>;
@@ -62,12 +61,8 @@ fn byte_size(entry: &Entry) -> Option<u64> {
 }
 
 impl Types {
-    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
+    pub fn read(unit: &UnitRef<'_, Reader>) -> gimli::Result<Self> {
         let mut types = Self::default();
-        let Some(unit) = unit::liveoak(dwarf)? else {
-            return Ok(types);
-        };
-        let unit = unit.unit_ref(dwarf);
         let mut tree = unit.entries_tree(None)?;
         let mut children = tree.root()?.children();
         while let Some(child) = children.next()? {
@@ -87,7 +82,7 @@ impl Types {
                 }
                 gimli::DW_TAG_pointer_type if byte_size(entry) == Some(8) => Type::Reference,
                 gimli::DW_TAG_class_type => {
-                    let Some(name) = name(&unit, entry)? else {
+                    let Some(name) = name(unit, entry)? else {
                         continue;
                     };
                     let mut parent = None;
@@ -102,7 +97,7 @@ impl Types {
                                     .attr_value(gimli::DW_AT_data_member_location)
                                     .and_then(|value| value.udata_value());
                                 if let (Some(name), Some(ty), Some(offset)) =
-                                    (self::name(&unit, entry)?, type_ref(entry), offset)
+                                    (self::name(unit, entry)?, type_ref(entry), offset)
                                 {
                                     fields.push(Field { name, ty, offset });
                                 }
