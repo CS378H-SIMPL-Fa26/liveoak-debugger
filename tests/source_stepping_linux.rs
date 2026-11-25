@@ -1,26 +1,11 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::io::Cursor;
-use std::path::Path;
-
-use liveoak_debugger::debug_info::DebugInfo;
-use liveoak_debugger::elf::Executable;
-use liveoak_debugger::engine::Engine;
-use liveoak_debugger::frontend::run_batch;
-use liveoak_debugger::process::ptrace::PtraceProcess;
+mod common;
 
 /// The batch transcript of `script` against a `-g` build of
 /// `tests/fixtures/stepping.lo`.
 fn transcript(script: &str) -> String {
-    let binary = std::env::var_os("LIVEOAK_STEPPING_BINARY")
-        .expect("set LIVEOAK_STEPPING_BINARY to a -g build of tests/fixtures/stepping.lo");
-    let binary = Path::new(&binary);
-    let executable = Executable::load(binary).unwrap();
-    let debug = DebugInfo::read(&executable).unwrap();
-    let mut engine = Engine::new(PtraceProcess::launch(binary).unwrap(), debug);
-    let mut transcript = Vec::new();
-    run_batch(Cursor::new(script), &mut engine, &mut transcript).unwrap();
-    String::from_utf8(transcript).unwrap()
+    common::transcript("LIVEOAK_STEPPING_BINARY", "stepping.lo", script)
 }
 
 /// Steps with `command` from the start of `main`, expecting a stop on each of
