@@ -134,6 +134,14 @@ impl<P: Process> Engine<P> {
                     value: inspection.evaluate(&expression.expr)?,
                 }])
             }
+            Command::Examine(expression) => {
+                self.require_running()?;
+                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
+                Ok(vec![Event::Value {
+                    expr: expression.text.clone(),
+                    value: inspection.examine(&expression.expr)?,
+                }])
+            }
             _ => Err(Error::Unimplemented),
         }
     }
@@ -392,7 +400,7 @@ mod tests {
 
     /// A debuggee that reaches the next scripted stop on every resume, with
     /// the instruction pointer given alongside it. Its code is all `nop`s
-    /// until something writes over them.
+    /// until something writes over them, and its first page is unmapped.
     #[derive(Default)]
     struct Scripted {
         stops: VecDeque<(Stop, u64)>,
@@ -418,6 +426,9 @@ mod tests {
 
     impl Process for Scripted {
         fn read_mem(&mut self, addr: u64, buf: &mut [u8]) -> process::Result<()> {
+            if addr < 0x1000 {
+                return Err(Errno::EIO);
+            }
             for (offset, byte) in buf.iter_mut().enumerate() {
                 *byte = *self.memory.get(&(addr + offset as u64)).unwrap_or(&0x90);
             }
@@ -732,7 +743,7 @@ mod tests {
                 error => panic!("{error}"),
             }
         };
-        assert_eq!(print("none.score"), inspection::Error::Null);
+        assert_eq!(print("none.score"), inspection::Error::Memory(0));
         assert_eq!(print("count.score"), inspection::Error::NotReference);
         assert_eq!(print("gone.score"), inspection::Error::OptimizedOut);
         assert_eq!(
@@ -746,6 +757,23 @@ mod tests {
             print("nobody"),
             inspection::Error::UnknownVariable("nobody".into())
         );
+    }
+
+    #[test]
+    fn examine_reads_the_int_at_the_value_of_its_operand() {
+        let mut engine = inspecting();
+        engine
+            .process
+            .write_mem(0x7000, &0x5110_u64.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            transcript(&mut engine, "x/1dw $rbp\nx/1dw *(int*)$rbp\nx/1dw object\n"),
+            concat!("$rbp = 20752\n", "*(int*)$rbp = -7\n", "object = 24832\n",),
+        );
+        let error = engine
+            .execute(&Command::Examine(parse_expression("none").unwrap()))
+            .unwrap_err();
+        assert_eq!(error, Error::Inspection(inspection::Error::Memory(0)));
     }
 
     #[test]

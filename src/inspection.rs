@@ -41,8 +41,6 @@ pub enum Error {
     NotReference,
     #[error("expected an address")]
     NotAddress,
-    #[error("cannot dereference null")]
-    Null,
     #[error("address is out of range")]
     AddressOverflow,
     #[error("cannot access memory at address {0:#x}")]
@@ -116,13 +114,18 @@ impl<'a, P: Process> Inspection<'a, P> {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Bool(value) => Ok(Value::Bool(*value)),
             Expr::IntAt { base, offset } => {
-                let address = self
-                    .address(base)?
-                    .checked_add_signed(*offset)
-                    .ok_or(Error::AddressOverflow)?;
+                let address = self.int_address(base, *offset)?;
                 self.read_int(address)
             }
         }
+    }
+
+    /// `x/1dw`: the int at the address that `expr`'s value is, as gdb takes
+    /// it. A reference gives its pointer, so `x/1dw c` reads the object's
+    /// first word, and an `*(int*)` form gives the int it reads.
+    pub fn examine(&mut self, expr: &Expr) -> Result<Value> {
+        let address = self.address(expr)?;
+        self.read_int(address)
     }
 
     fn subprogram(&self) -> Result<&'a Subprogram> {
@@ -207,11 +210,23 @@ impl<'a, P: Process> Inspection<'a, P> {
                 match self.ty(place)? {
                     Type::Reference => self.read_pointer(place.address),
                     Type::Int => Ok(i32::from_le_bytes(self.read(place.address)?) as u64),
-                    _ => Err(Error::NotAddress),
+                    Type::Bool => Ok(u64::from(self.read::<1>(place.address)?[0])),
+                    Type::Class { .. } => Err(Error::NotAddress),
                 }
             }
-            _ => Err(Error::NotAddress),
+            Expr::IntAt { base, offset } => {
+                let address = self.int_address(base, *offset)?;
+                Ok(i32::from_le_bytes(self.read(address)?) as u64)
+            }
+            Expr::Bool(_) => Err(Error::NotAddress),
         }
+    }
+
+    /// The address of `*(int*)((char*)<base> + <offset>)`.
+    fn int_address(&mut self, base: &Expr, offset: i64) -> Result<u64> {
+        self.address(base)?
+            .checked_add_signed(offset)
+            .ok_or(Error::AddressOverflow)
     }
 
     fn ty(&self, place: Place) -> Result<&'a Type> {
@@ -287,9 +302,6 @@ impl<'a, P: Process> Inspection<'a, P> {
     }
 
     fn read_mem(&mut self, address: u64, bytes: &mut [u8]) -> Result<()> {
-        if address == 0 {
-            return Err(Error::Null);
-        }
         add(address, bytes.len() as u64)?;
         self.process
             .read_mem(address, bytes)
