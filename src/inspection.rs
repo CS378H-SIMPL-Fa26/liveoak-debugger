@@ -86,7 +86,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         locals
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
-                    .and_then(|place| self.read_value(place, true))
+                    .and_then(|place| self.read_value(place))
                     .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 Ok((variable.name.clone(), value))
             })
@@ -97,7 +97,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         match expr {
             Expr::Name(_) | Expr::Field(..) => {
                 let place = self.resolve(expr)?;
-                self.read_value(place, true)
+                self.read_value(place)
             }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
@@ -233,36 +233,44 @@ impl<'a, P: Process> Inspection<'a, P> {
             .ok_or_else(|| Error::UnknownClass(class.to_owned()))
     }
 
-    fn read_value(&mut self, place: Place, expand_fields: bool) -> Result<Value> {
+    /// What `place` holds, as `print` and `info locals` show it: an object
+    /// with its fields, and a String by its contents.
+    fn read_value(&mut self, place: Place) -> Result<Value> {
+        let class = match self.read_field(place)? {
+            Value::Ref { class } => class,
+            value => return Ok(value),
+        };
+        let object = self.read_pointer(place.address)?;
+        if class == "String" {
+            let len = self.read_len_at(object, STRING_LEN)?;
+            return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
+        }
+        let fields = self
+            .fields(&class)?
+            .into_iter()
+            .map(|field| {
+                let place = Place {
+                    address: add(object, field.offset)?,
+                    ty: field.ty,
+                };
+                Ok((field.name.clone(), self.read_field(place)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Value::Object { class, fields })
+    }
+
+    /// What `place` holds, as an object's fields show it: an object, a
+    /// String among them, by its class alone.
+    fn read_field(&mut self, place: Place) -> Result<Value> {
         match self.ty(place)? {
             Type::Int => self.read_int(place.address),
             Type::Bool => Ok(Value::Bool(self.read::<1>(place.address)?[0] != 0)),
-            Type::Reference => {
-                let object = self.read_pointer(place.address)?;
-                if object == 0 {
-                    return Ok(Value::Null);
-                }
-                let class = self.class_name(object)?;
-                if !expand_fields {
-                    return Ok(Value::Ref { class });
-                }
-                if class == "String" {
-                    let len = self.read_len_at(object, STRING_LEN)?;
-                    return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
-                }
-                let fields = self
-                    .fields(&class)?
-                    .into_iter()
-                    .map(|field| {
-                        let place = Place {
-                            address: add(object, field.offset)?,
-                            ty: field.ty,
-                        };
-                        Ok((field.name.clone(), self.read_value(place, false)?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(Value::Object { class, fields })
-            }
+            Type::Reference => match self.read_pointer(place.address)? {
+                0 => Ok(Value::Null),
+                object => Ok(Value::Ref {
+                    class: self.class_name(object)?,
+                }),
+            },
             Type::Class { .. } => Err(Error::UnsupportedType),
         }
     }
