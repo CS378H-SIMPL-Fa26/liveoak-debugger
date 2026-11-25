@@ -101,14 +101,15 @@ impl Subprograms {
         Ok(subprograms.into_iter().collect())
     }
 
-    /// The subprogram whose code covers `address`.
+    /// The method or constructor whose code covers `address`. The C entry
+    /// point is not one of them.
     pub fn containing(&self, address: u64) -> Option<&Subprogram> {
         let after = self
             .subprograms
             .partition_point(|subprogram| subprogram.range.start <= address);
         self.subprograms[..after]
             .last()
-            .filter(|subprogram| subprogram.range.contains(&address))
+            .filter(|subprogram| !subprogram.external && subprogram.range.contains(&address))
     }
 
     /// The program's methods and constructors with this source name, in
@@ -204,13 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn containing_finds_the_covering_subprogram_and_nothing_in_gaps() {
+    fn containing_finds_the_covering_subprogram_and_nothing_in_gaps_or_the_c_entry() {
         let program = program();
         assert_eq!(program.containing(0x0f), None);
         assert_eq!(program.containing(0x10).unwrap().range, 0x10..0x20);
         assert_eq!(program.containing(0x27).unwrap().range, 0x20..0x28);
         assert_eq!(program.containing(0x28), None);
-        assert!(program.containing(0x44).unwrap().external);
+        assert_eq!(program.containing(0x44), None);
         assert_eq!(program.containing(0x50), None);
     }
 

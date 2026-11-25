@@ -121,7 +121,6 @@ impl<'a, P: Process> Inspection<'a, P> {
         self.debug
             .subprograms
             .containing(self.regs.rip)
-            .filter(|subprogram| !subprogram.external)
             .ok_or(Error::NoFrame)
     }
 

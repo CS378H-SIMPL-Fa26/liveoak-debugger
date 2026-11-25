@@ -183,7 +183,6 @@ impl<P: Process> Engine<P> {
         };
         let function = subprograms
             .containing(addresses[0])
-            .filter(|subprogram| !subprogram.external)
             .ok_or(Error::NotInProgram(addresses[0]))?
             .name
             .clone();
@@ -317,11 +316,7 @@ impl<P: Process> Engine<P> {
     /// Whether a step runs the call it just entered, at `callee`, to its
     /// return rather than stepping through it.
     fn finishes(&self, kind: StepKind, origin: &Origin, callee: u64) -> bool {
-        let program = self
-            .debug
-            .subprograms
-            .containing(callee)
-            .is_some_and(|subprogram| !subprogram.external);
+        let program = self.debug.subprograms.containing(callee).is_some();
         match kind {
             StepKind::Over if origin.line.is_some() => true,
             StepKind::Over | StepKind::Into => !program,
