@@ -16,7 +16,7 @@ fn transcript(script: &str) -> String {
         .expect("set LIVEOAK_STEPPING_BINARY to a -g build of tests/fixtures/stepping.lo");
     let binary = Path::new(&binary);
     let executable = Executable::load(binary).unwrap();
-    let debug = DebugInfo::from_executable(&executable).unwrap();
+    let debug = DebugInfo::read(&executable).unwrap();
     let mut engine = Engine::new(PtraceProcess::launch(binary).unwrap(), debug);
     let mut transcript = Vec::new();
     run_batch(Cursor::new(script), &mut engine, &mut transcript).unwrap();

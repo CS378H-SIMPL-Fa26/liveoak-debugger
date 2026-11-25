@@ -1,8 +1,6 @@
-//! What the debugger reads about the program from its DWARF.
+//! What the debugger reads about the program from its DWARF and CFI.
 
-use gimli::Dwarf;
-
-use crate::elf::{Executable, Reader};
+use crate::elf::Executable;
 use crate::frame::FrameInfo;
 use crate::line_table::LineTable;
 use crate::subprograms::Subprograms;
@@ -13,22 +11,18 @@ pub struct DebugInfo {
     pub lines: LineTable,
     pub subprograms: Subprograms,
     pub types: Types,
+    /// The `.eh_frame` unwind rules, if the executable has them.
     pub(crate) frames: Option<FrameInfo>,
 }
 
 impl DebugInfo {
-    pub fn from_executable(executable: &Executable) -> gimli::Result<Self> {
-        let mut debug = Self::read(&executable.dwarf)?;
-        debug.frames = executable.frames.clone();
-        Ok(debug)
-    }
-
-    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
+    pub fn read(executable: &Executable) -> gimli::Result<Self> {
+        let dwarf = &executable.dwarf;
         Ok(Self {
             lines: LineTable::read(dwarf)?,
             subprograms: Subprograms::read(dwarf)?,
             types: Types::read(dwarf)?,
-            frames: None,
+            frames: executable.frames.clone(),
         })
     }
 }

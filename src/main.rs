@@ -28,7 +28,7 @@ struct Args {
 fn launch(binary: &Path) -> Result<Engine<PtraceProcess>, String> {
     let executable =
         Executable::load(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
-    let debug = DebugInfo::from_executable(&executable)
+    let debug = DebugInfo::read(&executable)
         .map_err(|error| format!("{}: malformed debug information: {error}", binary.display()))?;
     let process = PtraceProcess::launch(binary)
         .map_err(|error| format!("cannot launch {}: {error}", binary.display()))?;
