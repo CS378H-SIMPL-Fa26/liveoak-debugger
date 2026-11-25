@@ -4,11 +4,9 @@
 //! thin front end that drives it either interactively or from a command script.
 
 pub mod arch;
-pub mod breakpoints;
 pub mod command;
 pub mod debug_info;
 pub mod engine;
 pub mod frontend;
-mod inspection;
 pub mod process;
 pub mod transcript;
