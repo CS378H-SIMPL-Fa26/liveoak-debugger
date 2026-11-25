@@ -2,9 +2,10 @@
 
 use std::ops::Range;
 
-use gimli::{AttributeValue, Dwarf, Reader as _};
+use gimli::{AttributeValue, DebuggingInformationEntry, Dwarf, Operation, Reader as _, UnitRef};
 
 use crate::elf::Reader;
+use crate::types::{self, TypeId};
 use crate::unit;
 
 /// One function.
@@ -15,6 +16,29 @@ pub struct Subprogram {
     pub range: Range<u64>,
     /// Set only on the C entry point.
     pub external: bool,
+    /// Whether `DW_AT_frame_base` is `DW_OP_call_frame_cfa`, the only frame
+    /// base the variable locations are read against.
+    pub frame_base_is_cfa: bool,
+    /// The parameters, `this` first, then the locals, in source order.
+    pub variables: Vec<Variable>,
+}
+
+/// A parameter, a local, or one of the pre-bound `in`, `out` and `err`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variable {
+    pub name: String,
+    pub parameter: bool,
+    pub ty: Option<TypeId>,
+    pub location: Option<VariableLocation>,
+}
+
+/// Where a variable lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableLocation {
+    /// `DW_OP_fbreg`: its home slot, this many bytes from the frame base.
+    FrameOffset(i64),
+    /// `DW_OP_addr`: a fixed address.
+    Address(u64),
 }
 
 /// The subprograms, sorted by address.
@@ -30,8 +54,10 @@ impl Subprograms {
         };
         let unit = unit.unit_ref(dwarf);
         let mut subprograms = Vec::new();
-        let mut entries = unit.entries();
-        while let Some(entry) = entries.next_dfs()? {
+        let mut tree = unit.entries_tree(None)?;
+        let mut children = tree.root()?.children();
+        while let Some(child) = children.next()? {
+            let entry = child.entry();
             if entry.tag() != gimli::DW_TAG_subprogram {
                 continue;
             }
@@ -53,13 +79,28 @@ impl Subprograms {
                 },
                 None => continue,
             };
+            let name = unit.attr_string(name)?.to_string_lossy()?.into_owned();
+            let external = matches!(
+                entry.attr_value(gimli::DW_AT_external),
+                Some(AttributeValue::Flag(true))
+            );
+            let frame_base_is_cfa = matches!(
+                single_op(&unit, entry, gimli::DW_AT_frame_base)?,
+                Some(Operation::CallFrameCFA)
+            );
+            let mut variables = Vec::new();
+            let mut entries = child.children();
+            while let Some(variable) = entries.next()? {
+                if let Some(variable) = Variable::read(&unit, variable.entry())? {
+                    variables.push(variable);
+                }
+            }
             subprograms.push(Subprogram {
-                name: unit.attr_string(name)?.to_string_lossy()?.into_owned(),
+                name,
                 range: low..high,
-                external: matches!(
-                    entry.attr_value(gimli::DW_AT_external),
-                    Some(AttributeValue::Flag(true))
-                ),
+                external,
+                frame_base_is_cfa,
+                variables,
             });
         }
         Ok(subprograms.into_iter().collect())
@@ -85,6 +126,53 @@ impl Subprograms {
     }
 }
 
+impl Variable {
+    /// The variable `entry` describes, if it is a named parameter or
+    /// variable.
+    pub(crate) fn read(
+        unit: &UnitRef<'_, Reader>,
+        entry: &DebuggingInformationEntry<Reader>,
+    ) -> gimli::Result<Option<Self>> {
+        let parameter = match entry.tag() {
+            gimli::DW_TAG_formal_parameter => true,
+            gimli::DW_TAG_variable => false,
+            _ => return Ok(None),
+        };
+        let Some(name) = types::name(unit, entry)? else {
+            return Ok(None);
+        };
+        let location = match single_op(unit, entry, gimli::DW_AT_location)? {
+            Some(Operation::FrameOffset { offset }) => Some(VariableLocation::FrameOffset(offset)),
+            Some(Operation::Address { address }) => Some(VariableLocation::Address(address)),
+            _ => None,
+        };
+        Ok(Some(Self {
+            name,
+            parameter,
+            ty: types::type_ref(entry),
+            location,
+        }))
+    }
+}
+
+/// The operation of a one-operation `attr` expression; `None` when it is
+/// absent or longer.
+fn single_op(
+    unit: &UnitRef<'_, Reader>,
+    entry: &DebuggingInformationEntry<Reader>,
+    attr: gimli::DwAt,
+) -> gimli::Result<Option<Operation<Reader>>> {
+    let Some(AttributeValue::Exprloc(expr)) = entry.attr_value(attr) else {
+        return Ok(None);
+    };
+    let mut ops = expr.operations(unit.encoding());
+    let op = ops.next()?;
+    if ops.next()?.is_some() {
+        return Ok(None);
+    }
+    Ok(op)
+}
+
 impl FromIterator<Subprogram> for Subprograms {
     fn from_iter<I: IntoIterator<Item = Subprogram>>(subprograms: I) -> Self {
         let mut subprograms: Vec<_> = subprograms.into_iter().collect();
@@ -102,6 +190,8 @@ mod tests {
             name: name.into(),
             range,
             external,
+            frame_base_is_cfa: true,
+            variables: Vec::new(),
         }
     }
 

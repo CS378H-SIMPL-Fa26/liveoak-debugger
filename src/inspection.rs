@@ -1,0 +1,347 @@
+//! Evaluate inspection commands against one stop in the debuggee.
+
+use nix::errno::Errno;
+
+use crate::arch;
+use crate::command::Expr;
+use crate::debug_info::DebugInfo;
+use crate::process::{Process, Regs};
+use crate::subprograms::{Subprogram, Variable, VariableLocation};
+use crate::transcript::Value;
+use crate::types::{Field, Type, TypeId};
+
+// LiveOak's native x86-64 object and class-descriptor ABI.
+const CLASS_NAME_LEN: u64 = 8;
+const STRING_LEN: u64 = 16;
+const STRING_DATA: u64 = 20;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("no LiveOak frame at the current instruction")]
+    NoFrame,
+    #[error("no frame base at the current instruction")]
+    NoFrameBase,
+    #[error("cannot find the frame base: {0}")]
+    Unwind(gimli::Error),
+    #[error("no variable named \"{0}\" in the current frame")]
+    UnknownVariable(String),
+    #[error("no register named \"{0}\"")]
+    UnknownRegister(String),
+    #[error("no field named \"{field}\" in class \"{class}\"")]
+    UnknownField { class: String, field: String },
+    #[error("no DWARF type for class \"{0}\"")]
+    UnknownClass(String),
+    #[error("value has been optimized out")]
+    OptimizedOut,
+    #[error("no supported type for variable \"{0}\"")]
+    UntypedVariable(String),
+    #[error("unsupported LiveOak type")]
+    UnsupportedType,
+    #[error("expected an object reference")]
+    NotReference,
+    #[error("expected an address")]
+    NotAddress,
+    #[error("address is out of range")]
+    AddressOverflow,
+    #[error("cannot access memory at address {0:#x}")]
+    Memory(u64),
+    #[error("invalid LiveOak string or class name")]
+    InvalidText,
+    #[error(transparent)]
+    Process(#[from] Errno),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy)]
+struct Place {
+    address: u64,
+    ty: TypeId,
+}
+
+pub(crate) struct Inspection<'a, P> {
+    process: &'a mut P,
+    debug: &'a DebugInfo,
+    regs: Regs,
+}
+
+impl<'a, P: Process> Inspection<'a, P> {
+    pub fn new(process: &'a mut P, debug: &'a DebugInfo) -> Result<Self> {
+        let regs = process.regs()?;
+        Ok(Self {
+            process,
+            debug,
+            regs,
+        })
+    }
+
+    /// The locals in source order. One that cannot be read, such as a
+    /// reference whose slot is not yet set at function entry, shows the
+    /// error in its place, as gdb does.
+    pub fn locals(&mut self) -> Result<Vec<(String, Value)>> {
+        let subprogram = self.subprogram()?;
+        let mut locals = subprogram
+            .variables
+            .iter()
+            .filter(|variable| !variable.parameter)
+            .peekable();
+        if locals.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let cfa = self.frame_base(subprogram)?;
+        locals
+            .map(|variable| {
+                let value = Self::variable_place(variable, || Ok(cfa))
+                    .and_then(|place| self.read_value(place, true))
+                    .unwrap_or_else(|error| match error {
+                        Error::OptimizedOut => optimized_out(),
+                        error => Value::Unavailable(format!("error: {error}")),
+                    });
+                Ok((variable.name.clone(), value))
+            })
+            .collect()
+    }
+
+    pub fn evaluate(&mut self, expr: &Expr) -> Result<Value> {
+        match expr {
+            Expr::Name(_) | Expr::Field(..) => match self.resolve(expr) {
+                // gdb prints a variable without a location, but refuses to
+                // look inside one.
+                Err(Error::OptimizedOut) if matches!(expr, Expr::Name(_)) => Ok(optimized_out()),
+                place => self.read_value(place?, true),
+            },
+            Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
+            Expr::Int(value) => Ok(Value::Int(*value)),
+            Expr::Bool(value) => Ok(Value::Bool(*value)),
+            Expr::IntAt { base, offset } => {
+                let address = self.int_address(base, *offset)?;
+                self.read_int(address)
+            }
+        }
+    }
+
+    /// `x/1dw`: the int at the address that `expr`'s value is, as gdb takes
+    /// it. A reference gives its pointer, so `x/1dw c` reads the object's
+    /// first word, and an `*(int*)` form gives the int it reads.
+    pub fn examine(&mut self, expr: &Expr) -> Result<Value> {
+        let address = self.address(expr)?;
+        self.read_int(address)
+    }
+
+    fn subprogram(&self) -> Result<&'a Subprogram> {
+        self.debug
+            .subprograms
+            .containing(self.regs.rip)
+            .filter(|subprogram| !subprogram.external)
+            .ok_or(Error::NoFrame)
+    }
+
+    /// The frame's CFA. The unwind rules give it at every instruction, so
+    /// before the prologue ends this reads the slots as they are, like gdb.
+    fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
+        let frames = self
+            .debug
+            .frames
+            .as_ref()
+            .filter(|_| subprogram.frame_base_is_cfa)
+            .ok_or(Error::NoFrameBase)?;
+        frames.cfa(&self.regs).map_err(Error::Unwind)
+    }
+
+    /// Where `variable` is; `frame` gives the frame base, for a home slot.
+    fn variable_place(variable: &Variable, frame: impl FnOnce() -> Result<u64>) -> Result<Place> {
+        let Some(location) = variable.location else {
+            return Err(Error::OptimizedOut);
+        };
+        let Some(ty) = variable.ty else {
+            return Err(Error::UntypedVariable(variable.name.clone()));
+        };
+        let address = match location {
+            VariableLocation::FrameOffset(offset) => frame()?
+                .checked_add_signed(offset)
+                .ok_or(Error::AddressOverflow)?,
+            VariableLocation::Address(address) => address,
+        };
+        Ok(Place { address, ty })
+    }
+
+    fn resolve(&mut self, expr: &Expr) -> Result<Place> {
+        match expr {
+            // A local or parameter of the current frame hides a global, and
+            // the globals are there outside LiveOak code too.
+            Expr::Name(name) => {
+                let local = self.subprogram().ok().and_then(|subprogram| {
+                    let variable = subprogram
+                        .variables
+                        .iter()
+                        .find(|variable| variable.name == *name)?;
+                    Some((subprogram, variable))
+                });
+                if let Some((subprogram, variable)) = local {
+                    return Self::variable_place(variable, || self.frame_base(subprogram));
+                }
+                let global = self
+                    .debug
+                    .globals
+                    .named(name)
+                    .ok_or_else(|| Error::UnknownVariable(name.clone()))?;
+                Self::variable_place(global, || Err(Error::NoFrame))
+            }
+            Expr::Field(base, field) => {
+                let place = self.resolve(base)?;
+                if !matches!(self.ty(place)?, Type::Reference) {
+                    return Err(Error::NotReference);
+                }
+                let object = self.read_pointer(place.address)?;
+                let class = self.class_name(object)?;
+                let member = self
+                    .fields(&class)?
+                    .into_iter()
+                    .find(|member| member.name == *field)
+                    .ok_or_else(|| Error::UnknownField {
+                        class,
+                        field: field.clone(),
+                    })?;
+                Ok(Place {
+                    address: add(object, member.offset)?,
+                    ty: member.ty,
+                })
+            }
+            _ => Err(Error::NotReference),
+        }
+    }
+
+    fn register(&self, name: &str) -> Result<u64> {
+        arch::named_register(&self.regs, name)
+            .ok_or_else(|| Error::UnknownRegister(name.to_owned()))
+    }
+
+    fn address(&mut self, expr: &Expr) -> Result<u64> {
+        match expr {
+            Expr::Register(name) => self.register(name),
+            Expr::Int(value) => Ok(*value as u64),
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                match self.ty(place)? {
+                    Type::Reference => self.read_pointer(place.address),
+                    Type::Int => Ok(i32::from_le_bytes(self.read(place.address)?) as u64),
+                    Type::Bool => Ok(u64::from(self.read::<1>(place.address)?[0])),
+                    Type::Class { .. } => Err(Error::NotAddress),
+                }
+            }
+            Expr::IntAt { base, offset } => {
+                let address = self.int_address(base, *offset)?;
+                Ok(i32::from_le_bytes(self.read(address)?) as u64)
+            }
+            Expr::Bool(_) => Err(Error::NotAddress),
+        }
+    }
+
+    /// The address of `*(int*)((char*)<base> + <offset>)`.
+    fn int_address(&mut self, base: &Expr, offset: i64) -> Result<u64> {
+        self.address(base)?
+            .checked_add_signed(offset)
+            .ok_or(Error::AddressOverflow)
+    }
+
+    fn ty(&self, place: Place) -> Result<&'a Type> {
+        self.debug.types.get(place.ty).ok_or(Error::UnsupportedType)
+    }
+
+    fn fields(&self, class: &str) -> Result<Vec<&'a Field>> {
+        self.debug
+            .types
+            .fields(class)
+            .ok_or_else(|| Error::UnknownClass(class.to_owned()))
+    }
+
+    fn read_value(&mut self, place: Place, expand_fields: bool) -> Result<Value> {
+        match self.ty(place)? {
+            Type::Int => self.read_int(place.address),
+            Type::Bool => Ok(Value::Bool(self.read::<1>(place.address)?[0] != 0)),
+            Type::Reference => {
+                let object = self.read_pointer(place.address)?;
+                if object == 0 {
+                    return Ok(Value::Null);
+                }
+                let class = self.class_name(object)?;
+                if !expand_fields {
+                    return Ok(Value::Ref { class });
+                }
+                if class == "String" {
+                    let len = self.read_len_at(object, STRING_LEN)?;
+                    return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
+                }
+                let fields = self
+                    .fields(&class)?
+                    .into_iter()
+                    .map(|field| {
+                        let place = Place {
+                            address: add(object, field.offset)?,
+                            ty: field.ty,
+                        };
+                        Ok((field.name.clone(), self.read_value(place, false)?))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Value::Object { class, fields })
+            }
+            Type::Class { .. } => Err(Error::UnsupportedType),
+        }
+    }
+
+    fn class_name(&mut self, object: u64) -> Result<String> {
+        let descriptor = self.read_pointer(object)?;
+        let name = self.read_pointer(descriptor)?;
+        let len = self.read_len_at(descriptor, CLASS_NAME_LEN)?;
+        self.read_text(name, len)
+    }
+
+    fn read_len_at(&mut self, address: u64, offset: u64) -> Result<usize> {
+        Ok(u32::from_le_bytes(self.read(add(address, offset)?)?) as usize)
+    }
+
+    fn read_int(&mut self, address: u64) -> Result<Value> {
+        Ok(Value::Int(i64::from(i32::from_le_bytes(
+            self.read(address)?,
+        ))))
+    }
+
+    fn read_pointer(&mut self, address: u64) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.read(address)?))
+    }
+
+    fn read<const N: usize>(&mut self, address: u64) -> Result<[u8; N]> {
+        let mut bytes = [0; N];
+        self.read_mem(address, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_mem(&mut self, address: u64, bytes: &mut [u8]) -> Result<()> {
+        add(address, bytes.len() as u64)?;
+        self.process
+            .read_mem(address, bytes)
+            .map_err(|_| Error::Memory(address))
+    }
+
+    fn read_text(&mut self, address: u64, len: usize) -> Result<String> {
+        // Read before allocating for each chunk. A bad pointer or length in
+        // the debuggee must not trigger an unchecked allocation.
+        let mut text = Vec::new();
+        let mut chunk = [0; 4096];
+        while text.len() < len {
+            let count = chunk.len().min(len - text.len());
+            self.read_mem(add(address, text.len() as u64)?, &mut chunk[..count])?;
+            text.try_reserve(count).map_err(|_| Error::InvalidText)?;
+            text.extend_from_slice(&chunk[..count]);
+        }
+        String::from_utf8(text).map_err(|_| Error::InvalidText)
+    }
+}
+
+fn optimized_out() -> Value {
+    Value::Unavailable("optimized out".to_owned())
+}
+
+fn add(address: u64, offset: u64) -> Result<u64> {
+    address.checked_add(offset).ok_or(Error::AddressOverflow)
+}

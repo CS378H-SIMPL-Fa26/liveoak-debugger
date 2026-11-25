@@ -7,6 +7,8 @@ use std::rc::Rc;
 use gimli::{Dwarf, EndianRcSlice, RunTimeEndian, SectionId};
 use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
 
+use crate::frame::FrameInfo;
+
 /// The reader the DWARF parsers work over: shared, owned section bytes.
 pub type Reader = EndianRcSlice<RunTimeEndian>;
 
@@ -86,6 +88,7 @@ impl Symbols {
 pub struct Executable {
     pub symbols: Symbols,
     pub dwarf: Dwarf<Reader>,
+    pub(crate) frames: Option<FrameInfo>,
 }
 
 impl Executable {
@@ -104,17 +107,38 @@ impl Executable {
         Ok(Self {
             symbols: Symbols::read(&file)?,
             dwarf: load_dwarf(&file)?,
+            frames: load_frames(&file)?,
         })
+    }
+}
+
+fn load_frames(file: &object::File) -> Result<Option<FrameInfo>, Error> {
+    let Some(section) = file.section_by_name(".eh_frame") else {
+        return Ok(None);
+    };
+    let address_of = |name| {
+        file.section_by_name(name)
+            .map_or(0, |section| section.address())
+    };
+    Ok(Some(FrameInfo::new(
+        EndianRcSlice::new(Rc::from(section.uncompressed_data()?), endian(file)),
+        section.address(),
+        address_of(".text"),
+        address_of(".got"),
+    )))
+}
+
+fn endian(file: &object::File) -> RunTimeEndian {
+    if file.is_little_endian() {
+        RunTimeEndian::Little
+    } else {
+        RunTimeEndian::Big
     }
 }
 
 /// Loads every DWARF section present; absent sections read as empty.
 fn load_dwarf(file: &object::File) -> Result<Dwarf<Reader>, Error> {
-    let endian = if file.is_little_endian() {
-        RunTimeEndian::Little
-    } else {
-        RunTimeEndian::Big
-    };
+    let endian = endian(file);
     Dwarf::load(|id: SectionId| -> Result<Reader, Error> {
         let data = match file.section_by_name(id.name()) {
             Some(section) => section.uncompressed_data()?,
