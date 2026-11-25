@@ -31,9 +31,6 @@ fn dwarf_registers(regs: &Regs) -> [u64; 17] {
 }
 
 pub(crate) fn dwarf_register(regs: &Regs, register: gimli::Register) -> Option<u64> {
-    if register == gimli::Register(49) {
-        return Some(regs.eflags);
-    }
     dwarf_registers(regs).get(usize::from(register.0)).copied()
 }
 

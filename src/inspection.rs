@@ -21,6 +21,8 @@ pub enum Error {
     NoFrame,
     #[error("no frame base at the current instruction")]
     NoFrameBase,
+    #[error("cannot find the frame base: {0}")]
+    Unwind(gimli::Error),
     #[error("no variable named \"{0}\" in the current frame")]
     UnknownVariable(String),
     #[error("no register named \"{0}\"")]
@@ -127,12 +129,13 @@ impl<'a, P: Process> Inspection<'a, P> {
     /// The frame's CFA. The unwind rules give it at every instruction, so
     /// before the prologue ends this reads the slots as they are, like gdb.
     fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
-        self.debug
+        let frames = self
+            .debug
             .frames
             .as_ref()
             .filter(|_| subprogram.frame_base_is_cfa)
-            .and_then(|frames| frames.cfa(&self.regs).ok())
-            .ok_or(Error::NoFrameBase)
+            .ok_or(Error::NoFrameBase)?;
+        frames.cfa(&self.regs).map_err(Error::Unwind)
     }
 
     fn variable_place(frame: u64, variable: &Variable) -> Result<Place> {
