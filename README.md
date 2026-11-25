@@ -48,9 +48,22 @@ exit
 The live ptrace tests (`tests/ptrace_linux.rs`) run only on Linux x86-64 and
 assemble their debuggees with `cc`.
 
+## Layout
+
+- `process` is the boundary to the debuggee: the `Process` trait, with a
+  ptrace implementation for live runs and scripted ones in the tests.
+- `debug_info` reads the executable: its line table, subprograms, variables
+  and types from the LiveOak compilation unit, and its `.eh_frame` unwind
+  rules.
+- `engine` executes commands against a `Process` and `DebugInfo`, with its
+  breakpoint bookkeeping and variable inspection.
+- `frontend` parses command text and runs the batch and interactive modes.
+  `command` and `transcript` are the data passed between it and the engine.
+
 ## Interfaces and backend integration
 
-- `parser::parse_command(&str) -> Result<Command, ParseError>` parses syntax.
+- `frontend::parser::parse_command(&str) -> Result<Command, ParseError>`
+  parses syntax.
 - `command::Expression` contains `expr: Expr` and `text: String`. Engine code
   evaluates `expr` and copies `text` into expression-bearing transcript events.
 - `frontend::Executor::execute(&Command)` returns ordered `Vec<Event>` or a

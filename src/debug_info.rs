@@ -1,14 +1,14 @@
 //! What the debugger reads about the program from its DWARF and CFI.
 
-pub mod elf;
+mod elf;
 pub(crate) mod frame;
-pub mod globals;
-pub mod line_table;
-pub mod subprograms;
-pub mod types;
-pub mod unit;
+pub(crate) mod globals;
+pub(crate) mod line_table;
+pub(crate) mod subprograms;
+pub(crate) mod types;
+mod unit;
 
-use elf::Executable;
+pub use elf::Executable;
 use frame::FrameInfo;
 use globals::Globals;
 use line_table::LineTable;
@@ -26,10 +26,10 @@ pub enum Error {
 
 #[derive(Clone, Debug, Default)]
 pub struct DebugInfo {
-    pub lines: LineTable,
-    pub subprograms: Subprograms,
-    pub types: Types,
-    pub globals: Globals,
+    pub(crate) lines: LineTable,
+    pub(crate) subprograms: Subprograms,
+    pub(crate) types: Types,
+    pub(crate) globals: Globals,
     pub(crate) frames: FrameInfo,
 }
 
