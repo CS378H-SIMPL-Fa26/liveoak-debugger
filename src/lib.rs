@@ -11,6 +11,7 @@ pub mod elf;
 pub mod engine;
 mod frame;
 pub mod frontend;
+pub mod globals;
 mod inspection;
 pub mod line_table;
 pub mod parser;

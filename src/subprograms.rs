@@ -23,14 +23,22 @@ pub struct Subprogram {
     pub variables: Vec<Variable>,
 }
 
-/// A parameter or local.
+/// A parameter, a local, or one of the pre-bound `in`, `out` and `err`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
     pub parameter: bool,
     pub ty: Option<TypeId>,
-    /// The `DW_OP_fbreg` offset of its home slot.
-    pub frame_offset: Option<i64>,
+    pub location: Option<VariableLocation>,
+}
+
+/// Where a variable lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableLocation {
+    /// `DW_OP_fbreg`: its home slot, this many bytes from the frame base.
+    FrameOffset(i64),
+    /// `DW_OP_addr`: a fixed address.
+    Address(u64),
 }
 
 /// The subprograms, sorted by address.
@@ -119,8 +127,9 @@ impl Subprograms {
 }
 
 impl Variable {
-    /// The variable `entry` describes, if it is a named parameter or local.
-    fn read(
+    /// The variable `entry` describes, if it is a named parameter or
+    /// variable.
+    pub(crate) fn read(
         unit: &UnitRef<'_, Reader>,
         entry: &DebuggingInformationEntry<Reader>,
     ) -> gimli::Result<Option<Self>> {
@@ -132,15 +141,16 @@ impl Variable {
         let Some(name) = types::name(unit, entry)? else {
             return Ok(None);
         };
-        let frame_offset = match single_op(unit, entry, gimli::DW_AT_location)? {
-            Some(Operation::FrameOffset { offset }) => Some(offset),
+        let location = match single_op(unit, entry, gimli::DW_AT_location)? {
+            Some(Operation::FrameOffset { offset }) => Some(VariableLocation::FrameOffset(offset)),
+            Some(Operation::Address { address }) => Some(VariableLocation::Address(address)),
             _ => None,
         };
         Ok(Some(Self {
             name,
             parameter,
             ty: types::type_ref(entry),
-            frame_offset,
+            location,
         }))
     }
 }

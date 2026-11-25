@@ -6,7 +6,7 @@ use crate::arch;
 use crate::command::Expr;
 use crate::debug_info::DebugInfo;
 use crate::process::{Process, Regs};
-use crate::subprograms::{Subprogram, Variable};
+use crate::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::transcript::Value;
 use crate::types::{Field, Type, TypeId};
 
@@ -91,7 +91,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         let cfa = self.frame_base(subprogram)?;
         locals
             .map(|variable| {
-                let value = Self::variable_place(cfa, variable)
+                let value = Self::variable_place(variable, || Ok(cfa))
                     .and_then(|place| self.read_value(place, true))
                     .unwrap_or_else(|error| match error {
                         Error::OptimizedOut => optimized_out(),
@@ -148,29 +148,44 @@ impl<'a, P: Process> Inspection<'a, P> {
         frames.cfa(&self.regs).map_err(Error::Unwind)
     }
 
-    fn variable_place(frame: u64, variable: &Variable) -> Result<Place> {
-        let Some(offset) = variable.frame_offset else {
+    /// Where `variable` is; `frame` gives the frame base, for a home slot.
+    fn variable_place(variable: &Variable, frame: impl FnOnce() -> Result<u64>) -> Result<Place> {
+        let Some(location) = variable.location else {
             return Err(Error::OptimizedOut);
         };
         let Some(ty) = variable.ty else {
             return Err(Error::UntypedVariable(variable.name.clone()));
         };
-        let address = frame
-            .checked_add_signed(offset)
-            .ok_or(Error::AddressOverflow)?;
+        let address = match location {
+            VariableLocation::FrameOffset(offset) => frame()?
+                .checked_add_signed(offset)
+                .ok_or(Error::AddressOverflow)?,
+            VariableLocation::Address(address) => address,
+        };
         Ok(Place { address, ty })
     }
 
     fn resolve(&mut self, expr: &Expr) -> Result<Place> {
         match expr {
+            // A local or parameter of the current frame hides a global, and
+            // the globals are there outside LiveOak code too.
             Expr::Name(name) => {
-                let subprogram = self.subprogram()?;
-                let variable = subprogram
-                    .variables
-                    .iter()
-                    .find(|variable| variable.name == *name)
+                let local = self.subprogram().ok().and_then(|subprogram| {
+                    let variable = subprogram
+                        .variables
+                        .iter()
+                        .find(|variable| variable.name == *name)?;
+                    Some((subprogram, variable))
+                });
+                if let Some((subprogram, variable)) = local {
+                    return Self::variable_place(variable, || self.frame_base(subprogram));
+                }
+                let global = self
+                    .debug
+                    .globals
+                    .named(name)
                     .ok_or_else(|| Error::UnknownVariable(name.clone()))?;
-                Self::variable_place(self.frame_base(subprogram)?, variable)
+                Self::variable_place(global, || Err(Error::NoFrame))
             }
             Expr::Field(base, field) => {
                 let place = self.resolve(base)?;

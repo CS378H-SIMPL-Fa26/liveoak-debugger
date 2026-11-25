@@ -394,7 +394,7 @@ mod tests {
     use crate::frontend::run_batch;
     use crate::parser::parse_expression;
     use crate::process::{self, Regs};
-    use crate::subprograms::{Subprogram, Variable};
+    use crate::subprograms::{Subprogram, Variable, VariableLocation};
     use crate::transcript::SourceLoc;
     use crate::types::{Field, Type, TypeId};
 
@@ -545,6 +545,7 @@ mod tests {
     const BASE: TypeId = UnitOffset(4);
     const CHILD: TypeId = UnitOffset(5);
     const STRING: TypeId = UnitOffset(6);
+    const OUTPUT: TypeId = UnitOffset(7);
 
     /// The frame base of `main` when `rbp` is 0x7000.
     const CFA: u64 = 0x7010;
@@ -575,7 +576,7 @@ mod tests {
             name: name.into(),
             parameter,
             ty: Some(ty),
-            frame_offset,
+            location: frame_offset.map(VariableLocation::FrameOffset),
         }
     }
 
@@ -587,8 +588,8 @@ mod tests {
         }
     }
 
-    /// [`program`] with variables in `main`, the classes `Base` and `Child`
-    /// and `String`, and unwind rules.
+    /// [`program`] with variables in `main`, the global `out`, the classes
+    /// `Base`, `Child`, `String` and `Output`, and unwind rules.
     fn inspected() -> DebugInfo {
         let mut main = subprogram("main", 0x1000..0x1010, false);
         main.variables = vec![
@@ -637,15 +638,32 @@ mod tests {
                     fields: vec![],
                 },
             ),
+            (
+                OUTPUT,
+                Type::Class {
+                    name: "Output".into(),
+                    parent: None,
+                    fields: vec![],
+                },
+            ),
         ] {
             debug.types.insert(id, ty);
         }
+        debug.globals = [Variable {
+            name: "out".into(),
+            parameter: false,
+            ty: Some(REF),
+            location: Some(VariableLocation::Address(0x5300)),
+        }]
+        .into_iter()
+        .collect();
         debug.frames = Some(frames());
         debug
     }
 
     /// An engine stopped in `main` of [`inspected`], whose frame and heap
-    /// hold `main(n = 3)` with a `Child` whose `peer` is a `Base`.
+    /// hold `main(n = 3)` with a `Child` whose `peer` is a `Base`, and whose
+    /// `out` is an `Output`.
     fn inspecting() -> Engine<Scripted> {
         let process = Scripted {
             rip: 0x1004,
@@ -663,6 +681,7 @@ mod tests {
             (0x6000, "String", 0x6800),
             (0x6100, "Child", 0x6810),
             (0x6200, "Base", 0x6820),
+            (0x6300, "Output", 0x6830),
         ] {
             write(descriptor, &u64::to_le_bytes(address));
             write(descriptor + 8, &(name.len() as u32).to_le_bytes());
@@ -680,6 +699,9 @@ mod tests {
         write(0x5200, &0x6200_u64.to_le_bytes());
         write(0x5210, &2_i32.to_le_bytes());
         write(0x5218, &0_u64.to_le_bytes());
+        // The cell `out` names, and the object it points at.
+        write(0x5300, &0x5400_u64.to_le_bytes());
+        write(0x5400, &0x6300_u64.to_le_bytes());
         // The frame.
         write(CFA - 24, &0x5100_u64.to_le_bytes());
         write(CFA - 28, &3_i32.to_le_bytes());
@@ -728,6 +750,26 @@ mod tests {
                 "object.label = \"hi\\n\"\n",
                 "gone = <optimized out>\n",
             ),
+        );
+    }
+
+    #[test]
+    fn print_finds_a_global_in_and_out_of_liveoak_code() {
+        let mut engine = inspecting();
+        assert_eq!(
+            transcript(&mut engine, "print out\n"),
+            "out = Output@<heap> ()\n"
+        );
+        engine.process.rip = 0x2004;
+        assert_eq!(
+            transcript(&mut engine, "print out\n"),
+            "out = Output@<heap> ()\n"
+        );
+        assert_eq!(
+            engine.execute(&Command::Print(parse_expression("count").unwrap())),
+            Err(Error::Inspection(inspection::Error::UnknownVariable(
+                "count".into()
+            ))),
         );
     }
 
