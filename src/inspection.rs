@@ -6,9 +6,9 @@ use crate::arch;
 use crate::command::Expr;
 use crate::debug_info::DebugInfo;
 use crate::process::{Process, Regs};
-use crate::subprograms::Subprogram;
+use crate::subprograms::{Subprogram, Variable};
 use crate::transcript::Value;
-use crate::variables::{FunctionVariables, Type, TypeId, Variable};
+use crate::types::{Field, Type, TypeId};
 
 // LiveOak's native x86-64 object and class-descriptor ABI.
 const CLASS_NAME_LEN: u64 = 8;
@@ -74,16 +74,16 @@ impl<'a, P: Process> Inspection<'a, P> {
     }
 
     pub fn locals(&mut self) -> Result<Vec<(String, Value)>> {
-        let (subprogram, function) = self.function()?;
-        let mut locals = function
+        let subprogram = self.subprogram()?;
+        let mut locals = subprogram
             .variables
             .iter()
-            .filter(|v| !v.parameter && !v.artificial)
+            .filter(|variable| !variable.parameter)
             .peekable();
         if locals.peek().is_none() {
             return Ok(Vec::new());
         }
-        let cfa = self.frame_base(subprogram, function)?;
+        let cfa = self.frame_base(subprogram)?;
         locals
             .map(|variable| {
                 let place = Self::variable_place(cfa, variable)?;
@@ -111,22 +111,15 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
     }
 
-    fn function(&self) -> Result<(&'a Subprogram, &'a FunctionVariables)> {
-        let subprogram = self
-            .debug
+    fn subprogram(&self) -> Result<&'a Subprogram> {
+        self.debug
             .subprograms
             .containing(self.regs.rip)
             .filter(|subprogram| !subprogram.external)
-            .ok_or(Error::NoFrame)?;
-        let function = self
-            .debug
-            .variables
-            .function(subprogram.range.start)
-            .ok_or(Error::NoFrame)?;
-        Ok((subprogram, function))
+            .ok_or(Error::NoFrame)
     }
 
-    fn frame_base(&self, subprogram: &Subprogram, function: &FunctionVariables) -> Result<u64> {
+    fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
         if self
             .debug
             .lines
@@ -138,7 +131,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         self.debug
             .frames
             .as_ref()
-            .filter(|_| function.frame_base_is_cfa)
+            .filter(|_| subprogram.frame_base_is_cfa)
             .and_then(|frames| frames.cfa(&self.regs).ok())
             .ok_or(Error::NoFrameBase)
     }
@@ -156,13 +149,13 @@ impl<'a, P: Process> Inspection<'a, P> {
     fn resolve(&mut self, expr: &Expr) -> Result<Place> {
         match expr {
             Expr::Name(name) => {
-                let (subprogram, function) = self.function()?;
-                let variable = function
+                let subprogram = self.subprogram()?;
+                let variable = subprogram
                     .variables
                     .iter()
                     .find(|variable| variable.name == *name)
                     .ok_or_else(|| Error::UnknownVariable(name.clone()))?;
-                Self::variable_place(self.frame_base(subprogram, function)?, variable)
+                Self::variable_place(self.frame_base(subprogram)?, variable)
             }
             Expr::Field(base, field) => {
                 let place = self.resolve(base)?;
@@ -210,15 +203,12 @@ impl<'a, P: Process> Inspection<'a, P> {
     }
 
     fn ty(&self, place: Place) -> Result<&'a Type> {
-        self.debug
-            .variables
-            .ty(place.ty)
-            .ok_or(Error::UnsupportedType)
+        self.debug.types.get(place.ty).ok_or(Error::UnsupportedType)
     }
 
-    fn fields(&self, class: &str) -> Result<Vec<&'a crate::variables::Field>> {
+    fn fields(&self, class: &str) -> Result<Vec<&'a Field>> {
         self.debug
-            .variables
+            .types
             .fields(class)
             .ok_or_else(|| Error::UnknownClass(class.to_owned()))
     }

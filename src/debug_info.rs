@@ -6,13 +6,13 @@ use crate::elf::{Executable, Reader};
 use crate::frame::FrameInfo;
 use crate::line_table::LineTable;
 use crate::subprograms::Subprograms;
-use crate::variables::Variables;
+use crate::types::Types;
 
 #[derive(Clone, Debug, Default)]
 pub struct DebugInfo {
     pub lines: LineTable,
     pub subprograms: Subprograms,
-    pub(crate) variables: Variables,
+    pub types: Types,
     pub(crate) frames: Option<FrameInfo>,
 }
 
@@ -27,7 +27,7 @@ impl DebugInfo {
         Ok(Self {
             lines: LineTable::read(dwarf)?,
             subprograms: Subprograms::read(dwarf)?,
-            variables: Variables::read(dwarf)?,
+            types: Types::read(dwarf)?,
             frames: None,
         })
     }

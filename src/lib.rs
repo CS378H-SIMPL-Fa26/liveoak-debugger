@@ -17,5 +17,5 @@ pub mod parser;
 pub mod process;
 pub mod subprograms;
 pub mod transcript;
+pub mod types;
 pub mod unit;
-mod variables;
