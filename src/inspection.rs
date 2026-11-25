@@ -19,8 +19,8 @@ const STRING_DATA: u64 = 20;
 pub enum Error {
     #[error("no LiveOak frame at the current instruction")]
     NoFrame,
-    #[error("no frame base at the current instruction")]
-    NoFrameBase,
+    #[error("the function's frame base is not DW_OP_call_frame_cfa")]
+    UnsupportedFrameBase,
     #[error("cannot find the frame base: {0}")]
     Unwind(gimli::Error),
     #[error("no variable named \"{0}\" in the current frame")]
@@ -139,13 +139,10 @@ impl<'a, P: Process> Inspection<'a, P> {
     /// The frame's CFA. The unwind rules give it at every instruction, so
     /// before the prologue ends this reads the slots as they are, like gdb.
     fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
-        let frames = self
-            .debug
-            .frames
-            .as_ref()
-            .filter(|_| subprogram.frame_base_is_cfa)
-            .ok_or(Error::NoFrameBase)?;
-        frames.cfa(&self.regs).map_err(Error::Unwind)
+        if !subprogram.frame_base_is_cfa {
+            return Err(Error::UnsupportedFrameBase);
+        }
+        self.debug.frames.cfa(&self.regs).map_err(Error::Unwind)
     }
 
     /// Where `variable` is; `frame` gives the frame base, for a home slot.

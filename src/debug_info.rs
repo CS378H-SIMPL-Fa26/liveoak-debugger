@@ -23,8 +23,7 @@ pub struct DebugInfo {
     pub subprograms: Subprograms,
     pub types: Types,
     pub globals: Globals,
-    /// The `.eh_frame` unwind rules, if the executable has them.
-    pub(crate) frames: Option<FrameInfo>,
+    pub(crate) frames: FrameInfo,
 }
 
 impl DebugInfo {

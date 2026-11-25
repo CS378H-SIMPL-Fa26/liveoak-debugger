@@ -657,7 +657,7 @@ mod tests {
         }]
         .into_iter()
         .collect();
-        debug.frames = Some(frames());
+        debug.frames = frames();
         debug
     }
 

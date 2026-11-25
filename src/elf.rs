@@ -88,7 +88,7 @@ impl Symbols {
 pub struct Executable {
     pub symbols: Symbols,
     pub dwarf: Dwarf<Reader>,
-    pub(crate) frames: Option<FrameInfo>,
+    pub(crate) frames: FrameInfo,
 }
 
 impl Executable {
@@ -112,20 +112,20 @@ impl Executable {
     }
 }
 
-fn load_frames(file: &object::File) -> Result<Option<FrameInfo>, Error> {
+fn load_frames(file: &object::File) -> Result<FrameInfo, Error> {
     let Some(section) = file.section_by_name(".eh_frame") else {
-        return Ok(None);
+        return Ok(FrameInfo::default());
     };
     let address_of = |name| {
         file.section_by_name(name)
             .map_or(0, |section| section.address())
     };
-    Ok(Some(FrameInfo::new(
+    Ok(FrameInfo::new(
         EndianRcSlice::new(Rc::from(section.uncompressed_data()?), endian(file)),
         section.address(),
         address_of(".text"),
         address_of(".got"),
-    )))
+    ))
 }
 
 fn endian(file: &object::File) -> RunTimeEndian {
