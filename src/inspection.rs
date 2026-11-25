@@ -19,8 +19,6 @@ const STRING_DATA: u64 = 20;
 pub enum Error {
     #[error("no LiveOak frame at the current instruction")]
     NoFrame,
-    #[error("frame variables are unavailable before the function prologue ends")]
-    InPrologue,
     #[error("no frame base at the current instruction")]
     NoFrameBase,
     #[error("no variable named \"{0}\" in the current frame")]
@@ -43,6 +41,8 @@ pub enum Error {
     Null,
     #[error("address is out of range")]
     AddressOverflow,
+    #[error("cannot access memory at address {0:#x}")]
+    Memory(u64),
     #[error("invalid LiveOak string or class name")]
     InvalidText,
     #[error(transparent)]
@@ -73,6 +73,9 @@ impl<'a, P: Process> Inspection<'a, P> {
         })
     }
 
+    /// The locals in source order. One that cannot be read, such as a
+    /// reference whose slot is not yet set at function entry, shows the
+    /// error in its place, as gdb does.
     pub fn locals(&mut self) -> Result<Vec<(String, Value)>> {
         let subprogram = self.subprogram()?;
         let mut locals = subprogram
@@ -86,8 +89,10 @@ impl<'a, P: Process> Inspection<'a, P> {
         let cfa = self.frame_base(subprogram)?;
         locals
             .map(|variable| {
-                let place = Self::variable_place(cfa, variable)?;
-                Ok((variable.name.clone(), self.read_value(place, true)?))
+                let value = Self::variable_place(cfa, variable)
+                    .and_then(|place| self.read_value(place, true))
+                    .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
+                Ok((variable.name.clone(), value))
             })
             .collect()
     }
@@ -119,15 +124,9 @@ impl<'a, P: Process> Inspection<'a, P> {
             .ok_or(Error::NoFrame)
     }
 
+    /// The frame's CFA. The unwind rules give it at every instruction, so
+    /// before the prologue ends this reads the slots as they are, like gdb.
     fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
-        if self
-            .debug
-            .lines
-            .function_entry(subprogram.range.clone())
-            .is_some_and(|first| self.regs.rip < first)
-        {
-            return Err(Error::InPrologue);
-        }
         self.debug
             .frames
             .as_ref()
@@ -279,7 +278,9 @@ impl<'a, P: Process> Inspection<'a, P> {
             return Err(Error::Null);
         }
         add(address, bytes.len() as u64)?;
-        Ok(self.process.read_mem(address, bytes)?)
+        self.process
+            .read_mem(address, bytes)
+            .map_err(|_| Error::Memory(address))
     }
 
     fn read_text(&mut self, address: u64, len: usize) -> Result<String> {

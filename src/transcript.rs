@@ -35,6 +35,8 @@ pub enum Value {
     Ref {
         class: String,
     },
+    /// A value that cannot be read, shown as `<why>`.
+    Unavailable(String),
 }
 
 /// One frame of a backtrace.
@@ -112,6 +114,7 @@ impl fmt::Display for Value {
                 f.write_str("\"")
             }
             Self::Ref { class } => write!(f, "{class}@<heap>"),
+            Self::Unavailable(why) => write!(f, "<{why}>"),
             Self::Object { class, fields } => {
                 write!(f, "{class}@<heap> (")?;
                 for (i, (name, value)) in fields.iter().enumerate() {
