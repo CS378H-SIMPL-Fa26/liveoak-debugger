@@ -27,8 +27,8 @@ pub struct Subprogram {
 pub struct Variable {
     pub name: String,
     pub parameter: bool,
-    pub ty: Option<TypeId>,
-    pub location: Option<VariableLocation>,
+    pub ty: TypeId,
+    pub location: VariableLocation,
 }
 
 /// Where a variable lives.
@@ -122,8 +122,8 @@ impl Subprograms {
 }
 
 impl Variable {
-    /// The variable `entry` describes, if it is a named parameter or
-    /// variable.
+    /// The variable `entry` describes, if it is a parameter or variable with
+    /// the name, type and single location the DWARF subset gives every one.
     pub(crate) fn read(
         unit: &UnitRef<'_, Reader>,
         entry: &DebuggingInformationEntry<Reader>,
@@ -136,15 +136,18 @@ impl Variable {
         let Some(name) = types::name(unit, entry)? else {
             return Ok(None);
         };
+        let Some(ty) = types::type_ref(entry) else {
+            return Ok(None);
+        };
         let location = match single_op(unit, entry, gimli::DW_AT_location)? {
-            Some(Operation::FrameOffset { offset }) => Some(VariableLocation::FrameOffset(offset)),
-            Some(Operation::Address { address }) => Some(VariableLocation::Address(address)),
-            _ => None,
+            Some(Operation::FrameOffset { offset }) => VariableLocation::FrameOffset(offset),
+            Some(Operation::Address { address }) => VariableLocation::Address(address),
+            _ => return Ok(None),
         };
         Ok(Some(Self {
             name,
             parameter,
-            ty: types::type_ref(entry),
+            ty,
             location,
         }))
     }

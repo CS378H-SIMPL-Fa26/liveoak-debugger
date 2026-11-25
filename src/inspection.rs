@@ -31,10 +31,6 @@ pub enum Error {
     UnknownField { class: String, field: String },
     #[error("no DWARF type for class \"{0}\"")]
     UnknownClass(String),
-    #[error("value has been optimized out")]
-    OptimizedOut,
-    #[error("no supported type for variable \"{0}\"")]
-    UntypedVariable(String),
     #[error("unsupported LiveOak type")]
     UnsupportedType,
     #[error("expected an object reference")]
@@ -93,10 +89,7 @@ impl<'a, P: Process> Inspection<'a, P> {
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
                     .and_then(|place| self.read_value(place, true))
-                    .unwrap_or_else(|error| match error {
-                        Error::OptimizedOut => optimized_out(),
-                        error => Value::Unavailable(format!("error: {error}")),
-                    });
+                    .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 Ok((variable.name.clone(), value))
             })
             .collect()
@@ -104,12 +97,10 @@ impl<'a, P: Process> Inspection<'a, P> {
 
     pub fn evaluate(&mut self, expr: &Expr) -> Result<Value> {
         match expr {
-            Expr::Name(_) | Expr::Field(..) => match self.resolve(expr) {
-                // gdb prints a variable without a location, but refuses to
-                // look inside one.
-                Err(Error::OptimizedOut) if matches!(expr, Expr::Name(_)) => Ok(optimized_out()),
-                place => self.read_value(place?, true),
-            },
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                self.read_value(place, true)
+            }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Bool(value) => Ok(Value::Bool(*value)),
@@ -147,19 +138,16 @@ impl<'a, P: Process> Inspection<'a, P> {
 
     /// Where `variable` is; `frame` gives the frame base, for a home slot.
     fn variable_place(variable: &Variable, frame: impl FnOnce() -> Result<u64>) -> Result<Place> {
-        let Some(location) = variable.location else {
-            return Err(Error::OptimizedOut);
-        };
-        let Some(ty) = variable.ty else {
-            return Err(Error::UntypedVariable(variable.name.clone()));
-        };
-        let address = match location {
+        let address = match variable.location {
             VariableLocation::FrameOffset(offset) => frame()?
                 .checked_add_signed(offset)
                 .ok_or(Error::AddressOverflow)?,
             VariableLocation::Address(address) => address,
         };
-        Ok(Place { address, ty })
+        Ok(Place {
+            address,
+            ty: variable.ty,
+        })
     }
 
     fn resolve(&mut self, expr: &Expr) -> Result<Place> {
@@ -333,10 +321,6 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
         String::from_utf8(text).map_err(|_| Error::InvalidText)
     }
-}
-
-fn optimized_out() -> Value {
-    Value::Unavailable("optimized out".to_owned())
 }
 
 fn add(address: u64, offset: u64) -> Result<u64> {

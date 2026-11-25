@@ -571,12 +571,12 @@ mod tests {
         FrameInfo::new(reader, 0x3000, 0, 0)
     }
 
-    fn variable(name: &str, parameter: bool, ty: TypeId, frame_offset: Option<i64>) -> Variable {
+    fn variable(name: &str, parameter: bool, ty: TypeId, frame_offset: i64) -> Variable {
         Variable {
             name: name.into(),
             parameter,
-            ty: Some(ty),
-            location: frame_offset.map(VariableLocation::FrameOffset),
+            ty,
+            location: VariableLocation::FrameOffset(frame_offset),
         }
     }
 
@@ -593,14 +593,13 @@ mod tests {
     fn inspected() -> DebugInfo {
         let mut main = subprogram("main", 0x1000..0x1010, false);
         main.variables = vec![
-            variable("this", true, REF, Some(-24)),
-            variable("n", true, INT, Some(-28)),
-            variable("count", false, INT, Some(-32)),
-            variable("flag", false, BOOL, Some(-33)),
-            variable("text", false, REF, Some(-48)),
-            variable("object", false, REF, Some(-56)),
-            variable("none", false, REF, Some(-64)),
-            variable("gone", false, INT, None),
+            variable("this", true, REF, -24),
+            variable("n", true, INT, -28),
+            variable("count", false, INT, -32),
+            variable("flag", false, BOOL, -33),
+            variable("text", false, REF, -48),
+            variable("object", false, REF, -56),
+            variable("none", false, REF, -64),
         ];
         let mut debug = program();
         debug.subprograms = [
@@ -652,8 +651,8 @@ mod tests {
         debug.globals = [Variable {
             name: "out".into(),
             parameter: false,
-            ty: Some(REF),
-            location: Some(VariableLocation::Address(0x5300)),
+            ty: REF,
+            location: VariableLocation::Address(0x5300),
         }]
         .into_iter()
         .collect();
@@ -723,7 +722,6 @@ mod tests {
                 "text = \"hi\\n\"\n",
                 "object = Child@<heap> (score = -7, label = String@<heap>, ready = true, peer = Base@<heap>)\n",
                 "none = null\n",
-                "gone = <optimized out>\n",
             ),
         );
     }
@@ -740,7 +738,7 @@ mod tests {
         assert_eq!(
             transcript(
                 &mut inspecting(),
-                "print n\nprint this.score\nprint object.peer\nprint object.peer.score\nprint object.label\nprint gone\n",
+                "print n\nprint this.score\nprint object.peer\nprint object.peer.score\nprint object.label\n",
             ),
             concat!(
                 "n = 3\n",
@@ -748,7 +746,6 @@ mod tests {
                 "object.peer = Base@<heap> (score = 2, label = null)\n",
                 "object.peer.score = 2\n",
                 "object.label = \"hi\\n\"\n",
-                "gone = <optimized out>\n",
             ),
         );
     }
@@ -787,7 +784,6 @@ mod tests {
         };
         assert_eq!(print("none.score"), inspection::Error::Memory(0));
         assert_eq!(print("count.score"), inspection::Error::NotReference);
-        assert_eq!(print("gone.score"), inspection::Error::OptimizedOut);
         assert_eq!(
             print("object.missing"),
             inspection::Error::UnknownField {
