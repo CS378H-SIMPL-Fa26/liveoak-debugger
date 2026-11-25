@@ -493,7 +493,6 @@ mod tests {
             name: name.into(),
             range,
             external,
-            frame_base_is_cfa: true,
             variables: Vec::new(),
         }
     }

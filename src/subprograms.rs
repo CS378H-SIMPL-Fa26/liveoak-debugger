@@ -15,10 +15,8 @@ pub struct Subprogram {
     pub range: Range<u64>,
     /// Set only on the C entry point.
     pub external: bool,
-    /// Whether `DW_AT_frame_base` is `DW_OP_call_frame_cfa`, the only frame
-    /// base the variable locations are read against.
-    pub frame_base_is_cfa: bool,
-    /// The parameters, `this` first, then the locals, in source order.
+    /// The parameters, `this` first, then the locals, in source order. Their
+    /// locations are relative to the CFA.
     pub variables: Vec<Variable>,
 }
 
@@ -79,22 +77,24 @@ impl Subprograms {
                 entry.attr_value(gimli::DW_AT_external),
                 Some(AttributeValue::Flag(true))
             );
-            let frame_base_is_cfa = matches!(
+            // The DWARF subset fixes every frame base as the CFA; variables
+            // relative to any other base could not be found.
+            let mut variables = Vec::new();
+            if matches!(
                 single_op(unit, entry, gimli::DW_AT_frame_base)?,
                 Some(Operation::CallFrameCFA)
-            );
-            let mut variables = Vec::new();
-            let mut entries = child.children();
-            while let Some(variable) = entries.next()? {
-                if let Some(variable) = Variable::read(unit, variable.entry())? {
-                    variables.push(variable);
+            ) {
+                let mut entries = child.children();
+                while let Some(variable) = entries.next()? {
+                    if let Some(variable) = Variable::read(unit, variable.entry())? {
+                        variables.push(variable);
+                    }
                 }
             }
             subprograms.push(Subprogram {
                 name,
                 range: low..high,
                 external,
-                frame_base_is_cfa,
                 variables,
             });
         }
@@ -188,7 +188,6 @@ mod tests {
             name: name.into(),
             range,
             external,
-            frame_base_is_cfa: true,
             variables: Vec::new(),
         }
     }

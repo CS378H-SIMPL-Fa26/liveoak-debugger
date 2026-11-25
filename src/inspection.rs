@@ -19,8 +19,6 @@ const STRING_DATA: u64 = 20;
 pub enum Error {
     #[error("no LiveOak frame at the current instruction")]
     NoFrame,
-    #[error("the function's frame base is not DW_OP_call_frame_cfa")]
-    UnsupportedFrameBase,
     #[error("cannot find the frame base: {0}")]
     Unwind(gimli::Error),
     #[error("no variable named \"{0}\" in the current frame")]
@@ -84,7 +82,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         if locals.peek().is_none() {
             return Ok(Vec::new());
         }
-        let cfa = self.frame_base(subprogram)?;
+        let cfa = self.frame_base()?;
         locals
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
@@ -129,10 +127,7 @@ impl<'a, P: Process> Inspection<'a, P> {
 
     /// The frame's CFA. The unwind rules give it at every instruction, so
     /// before the prologue ends this reads the slots as they are, like gdb.
-    fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
-        if !subprogram.frame_base_is_cfa {
-            return Err(Error::UnsupportedFrameBase);
-        }
+    fn frame_base(&self) -> Result<u64> {
         self.debug.frames.cfa(&self.regs).map_err(Error::Unwind)
     }
 
@@ -156,14 +151,13 @@ impl<'a, P: Process> Inspection<'a, P> {
             // the globals are there outside LiveOak code too.
             Expr::Name(name) => {
                 let local = self.subprogram().ok().and_then(|subprogram| {
-                    let variable = subprogram
+                    subprogram
                         .variables
                         .iter()
-                        .find(|variable| variable.name == *name)?;
-                    Some((subprogram, variable))
+                        .find(|variable| variable.name == *name)
                 });
-                if let Some((subprogram, variable)) = local {
-                    return Self::variable_place(variable, || self.frame_base(subprogram));
+                if let Some(variable) = local {
+                    return Self::variable_place(variable, || self.frame_base());
                 }
                 let global = self
                     .debug
