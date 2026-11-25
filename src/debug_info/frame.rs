@@ -6,8 +6,8 @@ use gimli::{
     BaseAddresses, CfaRule, EhFrame, EndianRcSlice, RunTimeEndian, UnwindContext, UnwindSection,
 };
 
+use super::elf::Reader;
 use crate::arch;
-use crate::elf::Reader;
 use crate::process::Regs;
 
 /// The `.eh_frame` unwind rules. An executable without that section has

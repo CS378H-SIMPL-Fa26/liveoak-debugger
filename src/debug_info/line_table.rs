@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gimli::{Reader as _, UnitRef};
 
-use crate::elf::Reader;
+use super::elf::Reader;
 use crate::transcript::SourceLoc;
 
 /// The line rows of the LiveOak compilation unit, in one address-sorted

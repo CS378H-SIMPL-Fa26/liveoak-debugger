@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gimli::{Dwarf, EndianRcSlice, RunTimeEndian, SectionId};
 use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
 
-use crate::frame::FrameInfo;
+use super::frame::FrameInfo;
 
 /// The reader the DWARF parsers work over: shared, owned section bytes.
 pub type Reader = EndianRcSlice<RunTimeEndian>;

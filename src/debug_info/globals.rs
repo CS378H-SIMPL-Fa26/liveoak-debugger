@@ -2,8 +2,8 @@
 
 use gimli::UnitRef;
 
-use crate::elf::Reader;
-use crate::subprograms::Variable;
+use super::elf::Reader;
+use super::subprograms::Variable;
 
 #[derive(Clone, Debug, Default)]
 pub struct Globals {

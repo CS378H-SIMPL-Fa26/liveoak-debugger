@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use gimli::{AttributeValue, DebuggingInformationEntry, Operation, Reader as _, UnitRef};
 
-use crate::elf::Reader;
-use crate::types::{self, TypeId};
+use super::elf::Reader;
+use super::types::{self, TypeId};
 
 /// One function.
 #[derive(Clone, Debug, PartialEq, Eq)]

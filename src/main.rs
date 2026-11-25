@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use liveoak_debugger::debug_info::DebugInfo;
-use liveoak_debugger::elf::Executable;
+use liveoak_debugger::debug_info::elf::Executable;
 use liveoak_debugger::engine::Engine;
 use liveoak_debugger::frontend::{run_batch, run_repl};
 use liveoak_debugger::process::ptrace::PtraceProcess;

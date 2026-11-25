@@ -5,10 +5,10 @@ use nix::errno::Errno;
 use crate::arch;
 use crate::command::Expr;
 use crate::debug_info::DebugInfo;
+use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
+use crate::debug_info::types::{Field, Type, TypeId};
 use crate::process::{Process, Regs};
-use crate::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::transcript::Value;
-use crate::types::{Field, Type, TypeId};
 
 // LiveOak's native x86-64 object and class-descriptor ABI.
 const CLASS_NAME_LEN: u64 = 8;

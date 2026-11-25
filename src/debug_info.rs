@@ -1,12 +1,19 @@
 //! What the debugger reads about the program from its DWARF and CFI.
 
-use crate::elf::Executable;
-use crate::frame::FrameInfo;
-use crate::globals::Globals;
-use crate::line_table::LineTable;
-use crate::subprograms::Subprograms;
-use crate::types::Types;
-use crate::unit;
+pub mod elf;
+pub(crate) mod frame;
+pub mod globals;
+pub mod line_table;
+pub mod subprograms;
+pub mod types;
+pub mod unit;
+
+use elf::Executable;
+use frame::FrameInfo;
+use globals::Globals;
+use line_table::LineTable;
+use subprograms::Subprograms;
+use types::Types;
 
 /// Why the debug information cannot be read.
 #[derive(Debug, thiserror::Error)]

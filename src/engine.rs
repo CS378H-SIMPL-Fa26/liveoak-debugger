@@ -379,13 +379,13 @@ mod tests {
     use nix::sys::signal::Signal;
 
     use super::*;
-    use crate::frame::FrameInfo;
+    use crate::debug_info::frame::FrameInfo;
+    use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
+    use crate::debug_info::types::{Field, Type, TypeId};
     use crate::frontend::run_batch;
     use crate::parser::parse_expression;
     use crate::process::{self, Regs};
-    use crate::subprograms::{Subprogram, Variable, VariableLocation};
     use crate::transcript::SourceLoc;
-    use crate::types::{Field, Type, TypeId};
 
     /// A debuggee that reaches the next scripted stop on every resume, with
     /// the instruction pointer given alongside it. Its code is all `nop`s

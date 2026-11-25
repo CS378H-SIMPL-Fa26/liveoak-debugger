@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gimli::{AttributeValue, DebuggingInformationEntry, Reader as _, UnitOffset, UnitRef};
 
-use crate::elf::Reader;
+use super::elf::Reader;
 
 /// A type DIE, by its offset in the LiveOak unit.
 pub type TypeId = UnitOffset<usize>;
