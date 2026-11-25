@@ -138,7 +138,9 @@ impl LineTable {
     }
 }
 
-/// Builds a table from rows that each cover one range, as separate sequences.
+/// For tests: a table of rows that each cover one range, as separate
+/// sequences.
+#[cfg(test)]
 impl FromIterator<(Range<u64>, SourceLoc)> for LineTable {
     fn from_iter<I: IntoIterator<Item = (Range<u64>, SourceLoc)>>(rows: I) -> Self {
         let mut table = Builder::default();

@@ -32,6 +32,8 @@ impl Globals {
     }
 }
 
+/// For tests: globals without a compilation unit.
+#[cfg(test)]
 impl FromIterator<Variable> for Globals {
     fn from_iter<I: IntoIterator<Item = Variable>>(variables: I) -> Self {
         Self {
