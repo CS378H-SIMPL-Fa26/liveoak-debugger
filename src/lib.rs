@@ -10,6 +10,5 @@ pub mod debug_info;
 pub mod engine;
 pub mod frontend;
 mod inspection;
-pub mod parser;
 pub mod process;
 pub mod transcript;

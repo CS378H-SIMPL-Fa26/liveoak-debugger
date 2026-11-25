@@ -1,5 +1,7 @@
 //! Input and output only: shared dispatch, fail-fast batch mode, and the REPL.
 
+pub mod parser;
+
 use std::fmt::Display;
 use std::io::{self, BufRead, Write};
 
@@ -7,9 +9,9 @@ use rustyline::{DefaultEditor, error::ReadlineError};
 
 use crate::command::Command;
 use crate::engine::{self, Engine};
-use crate::parser::parse_command;
 use crate::process::Process;
 use crate::transcript::{Event, write_event};
+use parser::parse_command;
 
 pub const PROMPT: &str = "liveoak> ";
 pub const HELP: &str = "Commands:

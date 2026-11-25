@@ -382,8 +382,8 @@ mod tests {
     use crate::debug_info::frame::FrameInfo;
     use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
     use crate::debug_info::types::{Field, Type, TypeId};
+    use crate::frontend::parser::parse_expression;
     use crate::frontend::run_batch;
-    use crate::parser::parse_expression;
     use crate::process::{self, Regs};
     use crate::transcript::SourceLoc;
 

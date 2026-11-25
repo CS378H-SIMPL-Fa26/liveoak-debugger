@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::io::{self, Cursor};
 
 use liveoak_debugger::command::{Command, Expr, Location};
+use liveoak_debugger::frontend::parser::{parse_command, parse_expression, parse_value};
 use liveoak_debugger::frontend::{Executor, LineReader, PROMPT, run_batch, run_repl};
-use liveoak_debugger::parser::{parse_command, parse_expression, parse_value};
 use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
 use rustyline::error::ReadlineError;
 
