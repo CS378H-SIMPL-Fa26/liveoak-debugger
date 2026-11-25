@@ -121,27 +121,15 @@ impl<P: Process> Engine<P> {
                 }
                 Ok(vec![])
             }
-            Command::InfoLocals => {
-                self.require_running()?;
-                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
-                Ok(vec![Event::Locals(inspection.locals()?)])
-            }
-            Command::Print(expression) => {
-                self.require_running()?;
-                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
-                Ok(vec![Event::Value {
-                    expr: expression.text.clone(),
-                    value: inspection.evaluate(&expression.expr)?,
-                }])
-            }
-            Command::Examine(expression) => {
-                self.require_running()?;
-                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
-                Ok(vec![Event::Value {
-                    expr: expression.text.clone(),
-                    value: inspection.examine(&expression.expr)?,
-                }])
-            }
+            Command::InfoLocals => Ok(vec![Event::Locals(self.inspect()?.locals()?)]),
+            Command::Print(expression) => Ok(vec![Event::Value {
+                expr: expression.text.clone(),
+                value: self.inspect()?.evaluate(&expression.expr)?,
+            }]),
+            Command::Examine(expression) => Ok(vec![Event::Value {
+                expr: expression.text.clone(),
+                value: self.inspect()?.examine(&expression.expr)?,
+            }]),
             _ => Err(Error::Unimplemented),
         }
     }
@@ -229,6 +217,12 @@ impl<P: Process> Engine<P> {
             }
         }
         Ok(stop)
+    }
+
+    /// Reads the stopped debuggee's variables and memory.
+    fn inspect(&mut self) -> Result<Inspection<'_, P>> {
+        self.require_running()?;
+        Ok(Inspection::new(&mut self.process, &self.debug)?)
     }
 
     /// `run` starts the debuggee once.
