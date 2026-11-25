@@ -16,7 +16,7 @@ fn transcript(script: &str) -> String {
         .expect("set LIVEOAK_STEPPING_BINARY to a -g build of tests/fixtures/stepping.lo");
     let binary = Path::new(&binary);
     let executable = Executable::load(binary).unwrap();
-    let debug = DebugInfo::read(&executable.dwarf).unwrap();
+    let debug = DebugInfo::from_executable(&executable).unwrap();
     let mut engine = Engine::new(PtraceProcess::launch(binary).unwrap(), debug);
     let mut transcript = Vec::new();
     run_batch(Cursor::new(script), &mut engine, &mut transcript).unwrap();
@@ -70,5 +70,25 @@ fn breakpoints_hit_on_every_pass_and_next_stops_at_one_inside_the_callee() {
          Hit breakpoint 1: stepping.lo:11\n\
          Hit breakpoint 2: stepping.lo:5\n\
          Debuggee exited with code 4\n"
+    );
+}
+
+#[test]
+#[ignore = "requires the LiveOak stepping fixture"]
+fn reads_a_parameter_and_a_local_in_the_current_frame() {
+    assert_eq!(
+        transcript(
+            "break stepping.lo:11\nrun\ninfo locals\nstep\nprint n\nnext\ninfo locals\ncontinue\n"
+        ),
+        concat!(
+            "Breakpoint 1 at stepping.lo:11 (main)\n",
+            "Hit breakpoint 1: stepping.lo:11\n",
+            "value = 1\n",
+            "Stopped: stepping.lo:4\n",
+            "n = 1\n",
+            "Stopped: stepping.lo:5\n",
+            "result = 2\n",
+            "Debuggee exited with code 4\n",
+        ),
     );
 }

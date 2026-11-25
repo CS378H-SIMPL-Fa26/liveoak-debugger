@@ -1,0 +1,35 @@
+class Base(int score;) [
+  Base(int n) {
+    score = n;
+  }
+] {}
+
+class Child extends Base(bool ready; Base peer;) [
+  Child(int n, bool flag, Base other) {
+    super(n);
+    ready = flag;
+    peer = other;
+  }
+] {
+  int inspect(int extra) {
+    return (score + extra);
+  }
+}
+
+class Main() {
+  int main() {
+    Base base;
+    Base child;
+    String message;
+    bool flag;
+    int amount;
+    Base missing;
+    amount = (0 - 7);
+    flag = true;
+    message = "hello";
+    base = new Base(2);
+    child = new Child(amount, flag, base);
+    missing = null;
+    return ((Child) child).inspect(9);
+  }
+}

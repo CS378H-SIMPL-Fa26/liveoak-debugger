@@ -6,6 +6,7 @@ use crate::arch;
 use crate::breakpoints::Breakpoints;
 use crate::command::{Command, Location};
 use crate::debug_info::DebugInfo;
+use crate::inspection::{self, Inspection};
 use crate::process::{Process, Regs, Stop};
 use crate::transcript::{Event, SourceLoc};
 
@@ -26,6 +27,8 @@ pub enum Error {
     NotInProgram(u64),
     #[error("no breakpoint number {0}")]
     NoBreakpoint(u32),
+    #[error(transparent)]
+    Inspection(#[from] inspection::Error),
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -118,6 +121,19 @@ impl<P: Process> Engine<P> {
                 }
                 Ok(vec![])
             }
+            Command::InfoLocals => {
+                self.require_running()?;
+                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
+                Ok(vec![Event::Locals(inspection.locals()?)])
+            }
+            Command::Print(expression) => {
+                self.require_running()?;
+                let mut inspection = Inspection::new(&mut self.process, &self.debug)?;
+                Ok(vec![Event::Value {
+                    expr: expression.text.clone(),
+                    value: inspection.evaluate(&expression.expr)?,
+                }])
+            }
             _ => Err(Error::Unimplemented),
         }
     }
@@ -125,7 +141,9 @@ impl<P: Process> Engine<P> {
     /// Resolves `location` to the addresses a breakpoint traps at and the
     /// line the first of them is on.
     fn set_breakpoint(&mut self, location: &Location) -> Result<Event> {
-        let DebugInfo { lines, subprograms } = &self.debug;
+        let DebugInfo {
+            lines, subprograms, ..
+        } = &self.debug;
         let (addresses, loc) = match location {
             Location::Function(name) => {
                 let addresses: Vec<u64> = subprograms
@@ -477,6 +495,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..DebugInfo::default()
         }
     }
 
@@ -497,6 +516,19 @@ mod tests {
         let mut output = Vec::new();
         run_batch(Cursor::new(script), engine, &mut output).unwrap();
         String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn prints_registers_and_signed_memory_values() {
+        let mut engine = running([]);
+        engine
+            .process
+            .write_mem(0x1010, &(-7_i32).to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            transcript(&mut engine, "print $rip\nprint *(int*)((char*)$rip + 16)\n"),
+            "$rip = 4096\n*(int*)((char*)$rip + 16) = -7\n",
+        );
     }
 
     #[test]
