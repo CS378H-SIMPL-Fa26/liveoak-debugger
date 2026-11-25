@@ -152,3 +152,47 @@ impl Types {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(name: &str, parent: Option<usize>, fields: &[&str]) -> Type {
+        Type::Class {
+            name: name.into(),
+            parent: parent.map(UnitOffset),
+            fields: fields
+                .iter()
+                .map(|name| Field {
+                    name: (*name).into(),
+                    ty: UnitOffset(0),
+                    offset: 0,
+                })
+                .collect(),
+        }
+    }
+
+    fn names(types: &Types, class: &str) -> Option<Vec<String>> {
+        let fields = types.fields(class)?;
+        Some(fields.into_iter().map(|field| field.name.clone()).collect())
+    }
+
+    #[test]
+    fn fields_list_the_ancestors_first() {
+        let mut types = Types::default();
+        types.insert(UnitOffset(1), class("A", None, &["a"]));
+        types.insert(UnitOffset(2), class("B", Some(1), &["b1", "b2"]));
+        types.insert(UnitOffset(3), class("C", Some(2), &["c"]));
+        assert_eq!(names(&types, "C").unwrap(), ["a", "b1", "b2", "c"]);
+        assert_eq!(names(&types, "A").unwrap(), ["a"]);
+        assert_eq!(names(&types, "D"), None);
+    }
+
+    #[test]
+    fn fields_reject_an_inheritance_cycle() {
+        let mut types = Types::default();
+        types.insert(UnitOffset(1), class("A", Some(2), &["a"]));
+        types.insert(UnitOffset(2), class("B", Some(1), &["b"]));
+        assert_eq!(names(&types, "A"), None);
+    }
+}

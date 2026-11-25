@@ -376,14 +376,19 @@ impl<P: Process> Engine<P> {
 mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::io::Cursor;
+    use std::rc::Rc;
 
+    use gimli::{EndianRcSlice, RunTimeEndian, UnitOffset};
     use nix::sys::signal::Signal;
 
     use super::*;
+    use crate::frame::FrameInfo;
     use crate::frontend::run_batch;
+    use crate::parser::parse_expression;
     use crate::process::{self, Regs};
-    use crate::subprograms::Subprogram;
+    use crate::subprograms::{Subprogram, Variable};
     use crate::transcript::SourceLoc;
+    use crate::types::{Field, Type, TypeId};
 
     /// A debuggee that reaches the next scripted stop on every resume, with
     /// the instruction pointer given alongside it. Its code is all `nop`s
@@ -392,6 +397,7 @@ mod tests {
     struct Scripted {
         stops: VecDeque<(Stop, u64)>,
         rip: u64,
+        rbp: u64,
         memory: HashMap<u64, u8>,
         /// The addresses holding a trap at each `cont`.
         traps_at_cont: Vec<Vec<u64>>,
@@ -428,12 +434,14 @@ mod tests {
         fn regs(&mut self) -> process::Result<Regs> {
             Ok(Regs {
                 rip: self.rip,
+                rbp: self.rbp,
                 ..Regs::default()
             })
         }
 
         fn set_regs(&mut self, regs: &Regs) -> process::Result<()> {
             self.rip = regs.rip;
+            self.rbp = regs.rbp;
             Ok(())
         }
 
@@ -518,6 +526,226 @@ mod tests {
         let mut output = Vec::new();
         run_batch(Cursor::new(script), engine, &mut output).unwrap();
         String::from_utf8(output).unwrap()
+    }
+
+    const INT: TypeId = UnitOffset(1);
+    const BOOL: TypeId = UnitOffset(2);
+    const REF: TypeId = UnitOffset(3);
+    const BASE: TypeId = UnitOffset(4);
+    const CHILD: TypeId = UnitOffset(5);
+    const STRING: TypeId = UnitOffset(6);
+
+    /// The frame base of `main` when `rbp` is 0x7000.
+    const CFA: u64 = 0x7010;
+
+    /// The unwind rule for `main`, 0x1000..0x1010: the CFA is `rbp + 16`.
+    fn frames() -> FrameInfo {
+        let mut eh_frame = Vec::new();
+        // A CIE: version 1, augmentation "zR", code alignment 1, data
+        // alignment -8, return address register 16, absolute 4-byte FDE
+        // addresses, and DW_CFA_def_cfa rbp, 16.
+        eh_frame.extend(16_u32.to_le_bytes());
+        eh_frame.extend(0_u32.to_le_bytes());
+        eh_frame.extend([1, b'z', b'R', 0, 1, 0x78, 16, 1, 0x03, 0x0c, 6, 16]);
+        // Its FDE, whose CIE pointer is its own offset from the CIE.
+        eh_frame.extend(16_u32.to_le_bytes());
+        eh_frame.extend(24_u32.to_le_bytes());
+        eh_frame.extend(0x1000_u32.to_le_bytes());
+        eh_frame.extend(0x10_u32.to_le_bytes());
+        // No augmentation data, then DW_CFA_nop padding.
+        eh_frame.extend([0, 0, 0, 0]);
+        eh_frame.extend(0_u32.to_le_bytes());
+        let reader = EndianRcSlice::new(Rc::from(eh_frame), RunTimeEndian::Little);
+        FrameInfo::new(reader, 0x3000, 0, 0)
+    }
+
+    fn variable(name: &str, parameter: bool, ty: TypeId, frame_offset: Option<i64>) -> Variable {
+        Variable {
+            name: name.into(),
+            parameter,
+            ty: Some(ty),
+            frame_offset,
+        }
+    }
+
+    fn field(name: &str, ty: TypeId, offset: u64) -> Field {
+        Field {
+            name: name.into(),
+            ty,
+            offset,
+        }
+    }
+
+    /// [`program`] with variables in `main`, the classes `Base` and `Child`
+    /// and `String`, and unwind rules.
+    fn inspected() -> DebugInfo {
+        let mut main = subprogram("main", 0x1000..0x1010, false);
+        main.variables = vec![
+            variable("this", true, REF, Some(-24)),
+            variable("n", true, INT, Some(-28)),
+            variable("count", false, INT, Some(-32)),
+            variable("flag", false, BOOL, Some(-33)),
+            variable("text", false, REF, Some(-48)),
+            variable("object", false, REF, Some(-56)),
+            variable("none", false, REF, Some(-64)),
+            variable("gone", false, INT, None),
+        ];
+        let mut debug = program();
+        debug.subprograms = [
+            main,
+            subprogram("bump", 0x1010..0x1020, false),
+            subprogram("main", 0x2000..0x2010, true),
+        ]
+        .into_iter()
+        .collect();
+        for (id, ty) in [
+            (INT, Type::Int),
+            (BOOL, Type::Bool),
+            (REF, Type::Reference),
+            (
+                BASE,
+                Type::Class {
+                    name: "Base".into(),
+                    parent: None,
+                    fields: vec![field("score", INT, 16), field("label", REF, 24)],
+                },
+            ),
+            (
+                CHILD,
+                Type::Class {
+                    name: "Child".into(),
+                    parent: Some(BASE),
+                    fields: vec![field("ready", BOOL, 32), field("peer", REF, 40)],
+                },
+            ),
+            (
+                STRING,
+                Type::Class {
+                    name: "String".into(),
+                    parent: None,
+                    fields: vec![],
+                },
+            ),
+        ] {
+            debug.types.insert(id, ty);
+        }
+        debug.frames = Some(frames());
+        debug
+    }
+
+    /// An engine stopped in `main` of [`inspected`], whose frame and heap
+    /// hold `main(n = 3)` with a `Child` whose `peer` is a `Base`.
+    fn inspecting() -> Engine<Scripted> {
+        let process = Scripted {
+            rip: 0x1004,
+            rbp: 0x7000,
+            ..Scripted::default()
+        };
+        let mut engine = Engine {
+            state: State::Running,
+            ..Engine::new(process, inspected())
+        };
+        let memory = &mut engine.process;
+        let mut write = |address: u64, bytes: &[u8]| memory.write_mem(address, bytes).unwrap();
+        // The class descriptors: a name pointer, then its length.
+        for (descriptor, name, address) in [
+            (0x6000, "String", 0x6800),
+            (0x6100, "Child", 0x6810),
+            (0x6200, "Base", 0x6820),
+        ] {
+            write(descriptor, &u64::to_le_bytes(address));
+            write(descriptor + 8, &(name.len() as u32).to_le_bytes());
+            write(address, name.as_bytes());
+        }
+        // "hi\n" at 0x5000, then a Child at 0x5100 and a Base at 0x5200.
+        write(0x5000, &0x6000_u64.to_le_bytes());
+        write(0x5010, &3_u32.to_le_bytes());
+        write(0x5014, b"hi\n");
+        write(0x5100, &0x6100_u64.to_le_bytes());
+        write(0x5110, &(-7_i32).to_le_bytes());
+        write(0x5118, &0x5000_u64.to_le_bytes());
+        write(0x5120, &[1]);
+        write(0x5128, &0x5200_u64.to_le_bytes());
+        write(0x5200, &0x6200_u64.to_le_bytes());
+        write(0x5210, &2_i32.to_le_bytes());
+        write(0x5218, &0_u64.to_le_bytes());
+        // The frame.
+        write(CFA - 24, &0x5100_u64.to_le_bytes());
+        write(CFA - 28, &3_i32.to_le_bytes());
+        write(CFA - 32, &5_i32.to_le_bytes());
+        write(CFA - 33, &[1]);
+        write(CFA - 48, &0x5000_u64.to_le_bytes());
+        write(CFA - 56, &0x5100_u64.to_le_bytes());
+        write(CFA - 64, &0_u64.to_le_bytes());
+        engine
+    }
+
+    #[test]
+    fn info_locals_renders_each_type_and_skips_the_parameters() {
+        assert_eq!(
+            transcript(&mut inspecting(), "info locals\n"),
+            concat!(
+                "count = 5\n",
+                "flag = true\n",
+                "text = \"hi\\n\"\n",
+                "object = Child@<heap> (score = -7, label = String@<heap>, ready = true, peer = Base@<heap>)\n",
+                "none = null\n",
+                "gone = <optimized out>\n",
+            ),
+        );
+    }
+
+    #[test]
+    fn info_locals_without_locals_says_so() {
+        let mut engine = inspecting();
+        engine.process.rip = 0x1010;
+        assert_eq!(transcript(&mut engine, "info locals\n"), "No locals.\n");
+    }
+
+    #[test]
+    fn print_follows_fields_through_this_and_locals() {
+        assert_eq!(
+            transcript(
+                &mut inspecting(),
+                "print n\nprint this.score\nprint object.peer\nprint object.peer.score\nprint object.label\nprint gone\n",
+            ),
+            concat!(
+                "n = 3\n",
+                "this.score = -7\n",
+                "object.peer = Base@<heap> (score = 2, label = null)\n",
+                "object.peer.score = 2\n",
+                "object.label = \"hi\\n\"\n",
+                "gone = <optimized out>\n",
+            ),
+        );
+    }
+
+    #[test]
+    fn print_refuses_fields_it_cannot_reach() {
+        let mut engine = inspecting();
+        let mut print = |text: &str| {
+            let error = engine
+                .execute(&Command::Print(parse_expression(text).unwrap()))
+                .unwrap_err();
+            match error {
+                Error::Inspection(error) => error,
+                error => panic!("{error}"),
+            }
+        };
+        assert_eq!(print("none.score"), inspection::Error::Null);
+        assert_eq!(print("count.score"), inspection::Error::NotReference);
+        assert_eq!(print("gone.score"), inspection::Error::OptimizedOut);
+        assert_eq!(
+            print("object.missing"),
+            inspection::Error::UnknownField {
+                class: "Child".into(),
+                field: "missing".into(),
+            },
+        );
+        assert_eq!(
+            print("nobody"),
+            inspection::Error::UnknownVariable("nobody".into())
+        );
     }
 
     #[test]
