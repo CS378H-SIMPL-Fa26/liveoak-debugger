@@ -3,8 +3,7 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use liveoak_debugger::debug_info::DebugInfo;
-use liveoak_debugger::elf::Executable;
+use liveoak_debugger::debug_info::{DebugInfo, Executable};
 use liveoak_debugger::engine::Engine;
 use liveoak_debugger::frontend::run_batch;
 use liveoak_debugger::process::ptrace::PtraceProcess;

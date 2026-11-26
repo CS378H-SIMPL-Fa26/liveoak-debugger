@@ -1,15 +1,28 @@
 //! The canonical frame address of the stopped x86-64 frame.
 
-use gimli::{BaseAddresses, CfaRule, EhFrame, UnwindContext, UnwindSection};
+use std::rc::Rc;
 
+use gimli::{
+    BaseAddresses, CfaRule, EhFrame, EndianRcSlice, RunTimeEndian, UnwindContext, UnwindSection,
+};
+
+use super::elf::Reader;
 use crate::arch;
-use crate::elf::Reader;
 use crate::process::Regs;
 
+/// The `.eh_frame` unwind rules. An executable without that section has
+/// none, and finds no frame anywhere, as one does outside every rule's range.
 #[derive(Clone, Debug)]
 pub(crate) struct FrameInfo {
     section: EhFrame<Reader>,
     bases: BaseAddresses,
+}
+
+impl Default for FrameInfo {
+    fn default() -> Self {
+        let empty = EndianRcSlice::new(Rc::from([]), RunTimeEndian::Little);
+        Self::new(empty, 0, 0, 0)
+    }
 }
 
 impl FrameInfo {

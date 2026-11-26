@@ -2,11 +2,10 @@
 
 use std::ops::Range;
 
-use gimli::{AttributeValue, DebuggingInformationEntry, Dwarf, Operation, Reader as _, UnitRef};
+use gimli::{AttributeValue, DebuggingInformationEntry, Operation, Reader as _, UnitRef};
 
-use crate::elf::Reader;
-use crate::types::{self, TypeId};
-use crate::unit;
+use super::elf::Reader;
+use super::types::{self, TypeId};
 
 /// One function.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,10 +15,8 @@ pub struct Subprogram {
     pub range: Range<u64>,
     /// Set only on the C entry point.
     pub external: bool,
-    /// Whether `DW_AT_frame_base` is `DW_OP_call_frame_cfa`, the only frame
-    /// base the variable locations are read against.
-    pub frame_base_is_cfa: bool,
-    /// The parameters, `this` first, then the locals, in source order.
+    /// The parameters, `this` first, then the locals, in source order. Their
+    /// locations are relative to the CFA.
     pub variables: Vec<Variable>,
 }
 
@@ -28,8 +25,8 @@ pub struct Subprogram {
 pub struct Variable {
     pub name: String,
     pub parameter: bool,
-    pub ty: Option<TypeId>,
-    pub location: Option<VariableLocation>,
+    pub ty: TypeId,
+    pub location: VariableLocation,
 }
 
 /// Where a variable lives.
@@ -48,11 +45,7 @@ pub struct Subprograms {
 }
 
 impl Subprograms {
-    pub fn read(dwarf: &Dwarf<Reader>) -> gimli::Result<Self> {
-        let Some(unit) = unit::liveoak(dwarf)? else {
-            return Ok(Self::default());
-        };
-        let unit = unit.unit_ref(dwarf);
+    pub fn read(unit: &UnitRef<'_, Reader>) -> gimli::Result<Self> {
         let mut subprograms = Vec::new();
         let mut tree = unit.entries_tree(None)?;
         let mut children = tree.root()?.children();
@@ -84,36 +77,39 @@ impl Subprograms {
                 entry.attr_value(gimli::DW_AT_external),
                 Some(AttributeValue::Flag(true))
             );
-            let frame_base_is_cfa = matches!(
-                single_op(&unit, entry, gimli::DW_AT_frame_base)?,
-                Some(Operation::CallFrameCFA)
-            );
+            // The DWARF subset fixes every frame base as the CFA; variables
+            // relative to any other base could not be found.
             let mut variables = Vec::new();
-            let mut entries = child.children();
-            while let Some(variable) = entries.next()? {
-                if let Some(variable) = Variable::read(&unit, variable.entry())? {
-                    variables.push(variable);
+            if matches!(
+                single_op(unit, entry, gimli::DW_AT_frame_base)?,
+                Some(Operation::CallFrameCFA)
+            ) {
+                let mut entries = child.children();
+                while let Some(variable) = entries.next()? {
+                    if let Some(variable) = Variable::read(unit, variable.entry())? {
+                        variables.push(variable);
+                    }
                 }
             }
             subprograms.push(Subprogram {
                 name,
                 range: low..high,
                 external,
-                frame_base_is_cfa,
                 variables,
             });
         }
         Ok(subprograms.into_iter().collect())
     }
 
-    /// The subprogram whose code covers `address`.
+    /// The method or constructor whose code covers `address`. The C entry
+    /// point is not one of them.
     pub fn containing(&self, address: u64) -> Option<&Subprogram> {
         let after = self
             .subprograms
             .partition_point(|subprogram| subprogram.range.start <= address);
         self.subprograms[..after]
             .last()
-            .filter(|subprogram| subprogram.range.contains(&address))
+            .filter(|subprogram| !subprogram.external && subprogram.range.contains(&address))
     }
 
     /// The program's methods and constructors with this source name, in
@@ -127,8 +123,8 @@ impl Subprograms {
 }
 
 impl Variable {
-    /// The variable `entry` describes, if it is a named parameter or
-    /// variable.
+    /// The variable `entry` describes, if it is a parameter or variable with
+    /// the name, type and single location the DWARF subset gives every one.
     pub(crate) fn read(
         unit: &UnitRef<'_, Reader>,
         entry: &DebuggingInformationEntry<Reader>,
@@ -141,15 +137,18 @@ impl Variable {
         let Some(name) = types::name(unit, entry)? else {
             return Ok(None);
         };
+        let Some(ty) = types::type_ref(entry) else {
+            return Ok(None);
+        };
         let location = match single_op(unit, entry, gimli::DW_AT_location)? {
-            Some(Operation::FrameOffset { offset }) => Some(VariableLocation::FrameOffset(offset)),
-            Some(Operation::Address { address }) => Some(VariableLocation::Address(address)),
-            _ => None,
+            Some(Operation::FrameOffset { offset }) => VariableLocation::FrameOffset(offset),
+            Some(Operation::Address { address }) => VariableLocation::Address(address),
+            _ => return Ok(None),
         };
         Ok(Some(Self {
             name,
             parameter,
-            ty: types::type_ref(entry),
+            ty,
             location,
         }))
     }
@@ -190,7 +189,6 @@ mod tests {
             name: name.into(),
             range,
             external,
-            frame_base_is_cfa: true,
             variables: Vec::new(),
         }
     }
@@ -207,13 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn containing_finds_the_covering_subprogram_and_nothing_in_gaps() {
+    fn containing_finds_the_covering_subprogram_and_nothing_in_gaps_or_the_c_entry() {
         let program = program();
         assert_eq!(program.containing(0x0f), None);
         assert_eq!(program.containing(0x10).unwrap().range, 0x10..0x20);
         assert_eq!(program.containing(0x27).unwrap().range, 0x20..0x28);
         assert_eq!(program.containing(0x28), None);
-        assert!(program.containing(0x44).unwrap().external);
+        assert_eq!(program.containing(0x44), None);
         assert_eq!(program.containing(0x50), None);
     }
 

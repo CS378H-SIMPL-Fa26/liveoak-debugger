@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use liveoak_debugger::debug_info::DebugInfo;
-use liveoak_debugger::elf::Executable;
+use liveoak_debugger::debug_info::{DebugInfo, Executable};
 use liveoak_debugger::engine::Engine;
 use liveoak_debugger::frontend::{run_batch, run_repl};
 use liveoak_debugger::process::ptrace::PtraceProcess;
@@ -28,8 +27,8 @@ struct Args {
 fn launch(binary: &Path) -> Result<Engine<PtraceProcess>, String> {
     let executable =
         Executable::load(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
-    let debug = DebugInfo::read(&executable)
-        .map_err(|error| format!("{}: malformed debug information: {error}", binary.display()))?;
+    let debug =
+        DebugInfo::read(&executable).map_err(|error| format!("{}: {error}", binary.display()))?;
     let process = PtraceProcess::launch(binary)
         .map_err(|error| format!("cannot launch {}: {error}", binary.display()))?;
     Ok(Engine::new(process, debug))

@@ -5,10 +5,10 @@ use nix::errno::Errno;
 use crate::arch;
 use crate::command::Expr;
 use crate::debug_info::DebugInfo;
+use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
+use crate::debug_info::types::{Field, Type, TypeId};
 use crate::process::{Process, Regs};
-use crate::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::transcript::Value;
-use crate::types::{Field, Type, TypeId};
 
 // LiveOak's native x86-64 object and class-descriptor ABI.
 const CLASS_NAME_LEN: u64 = 8;
@@ -19,8 +19,6 @@ const STRING_DATA: u64 = 20;
 pub enum Error {
     #[error("no LiveOak frame at the current instruction")]
     NoFrame,
-    #[error("no frame base at the current instruction")]
-    NoFrameBase,
     #[error("cannot find the frame base: {0}")]
     Unwind(gimli::Error),
     #[error("no variable named \"{0}\" in the current frame")]
@@ -31,10 +29,6 @@ pub enum Error {
     UnknownField { class: String, field: String },
     #[error("no DWARF type for class \"{0}\"")]
     UnknownClass(String),
-    #[error("value has been optimized out")]
-    OptimizedOut,
-    #[error("no supported type for variable \"{0}\"")]
-    UntypedVariable(String),
     #[error("unsupported LiveOak type")]
     UnsupportedType,
     #[error("expected an object reference")]
@@ -88,15 +82,12 @@ impl<'a, P: Process> Inspection<'a, P> {
         if locals.peek().is_none() {
             return Ok(Vec::new());
         }
-        let cfa = self.frame_base(subprogram)?;
+        let cfa = self.frame_base()?;
         locals
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
-                    .and_then(|place| self.read_value(place, true))
-                    .unwrap_or_else(|error| match error {
-                        Error::OptimizedOut => optimized_out(),
-                        error => Value::Unavailable(format!("error: {error}")),
-                    });
+                    .and_then(|place| self.read_value(place))
+                    .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 Ok((variable.name.clone(), value))
             })
             .collect()
@@ -104,12 +95,10 @@ impl<'a, P: Process> Inspection<'a, P> {
 
     pub fn evaluate(&mut self, expr: &Expr) -> Result<Value> {
         match expr {
-            Expr::Name(_) | Expr::Field(..) => match self.resolve(expr) {
-                // gdb prints a variable without a location, but refuses to
-                // look inside one.
-                Err(Error::OptimizedOut) if matches!(expr, Expr::Name(_)) => Ok(optimized_out()),
-                place => self.read_value(place?, true),
-            },
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                self.read_value(place)
+            }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Bool(value) => Ok(Value::Bool(*value)),
@@ -132,37 +121,27 @@ impl<'a, P: Process> Inspection<'a, P> {
         self.debug
             .subprograms
             .containing(self.regs.rip)
-            .filter(|subprogram| !subprogram.external)
             .ok_or(Error::NoFrame)
     }
 
     /// The frame's CFA. The unwind rules give it at every instruction, so
     /// before the prologue ends this reads the slots as they are, like gdb.
-    fn frame_base(&self, subprogram: &Subprogram) -> Result<u64> {
-        let frames = self
-            .debug
-            .frames
-            .as_ref()
-            .filter(|_| subprogram.frame_base_is_cfa)
-            .ok_or(Error::NoFrameBase)?;
-        frames.cfa(&self.regs).map_err(Error::Unwind)
+    fn frame_base(&self) -> Result<u64> {
+        self.debug.frames.cfa(&self.regs).map_err(Error::Unwind)
     }
 
     /// Where `variable` is; `frame` gives the frame base, for a home slot.
     fn variable_place(variable: &Variable, frame: impl FnOnce() -> Result<u64>) -> Result<Place> {
-        let Some(location) = variable.location else {
-            return Err(Error::OptimizedOut);
-        };
-        let Some(ty) = variable.ty else {
-            return Err(Error::UntypedVariable(variable.name.clone()));
-        };
-        let address = match location {
+        let address = match variable.location {
             VariableLocation::FrameOffset(offset) => frame()?
                 .checked_add_signed(offset)
                 .ok_or(Error::AddressOverflow)?,
             VariableLocation::Address(address) => address,
         };
-        Ok(Place { address, ty })
+        Ok(Place {
+            address,
+            ty: variable.ty,
+        })
     }
 
     fn resolve(&mut self, expr: &Expr) -> Result<Place> {
@@ -171,14 +150,13 @@ impl<'a, P: Process> Inspection<'a, P> {
             // the globals are there outside LiveOak code too.
             Expr::Name(name) => {
                 let local = self.subprogram().ok().and_then(|subprogram| {
-                    let variable = subprogram
+                    subprogram
                         .variables
                         .iter()
-                        .find(|variable| variable.name == *name)?;
-                    Some((subprogram, variable))
+                        .find(|variable| variable.name == *name)
                 });
-                if let Some((subprogram, variable)) = local {
-                    return Self::variable_place(variable, || self.frame_base(subprogram));
+                if let Some(variable) = local {
+                    return Self::variable_place(variable, || self.frame_base());
                 }
                 let global = self
                     .debug
@@ -255,36 +233,44 @@ impl<'a, P: Process> Inspection<'a, P> {
             .ok_or_else(|| Error::UnknownClass(class.to_owned()))
     }
 
-    fn read_value(&mut self, place: Place, expand_fields: bool) -> Result<Value> {
+    /// What `place` holds, as `print` and `info locals` show it: an object
+    /// with its fields, and a String by its contents.
+    fn read_value(&mut self, place: Place) -> Result<Value> {
+        let class = match self.read_field(place)? {
+            Value::Ref { class } => class,
+            value => return Ok(value),
+        };
+        let object = self.read_pointer(place.address)?;
+        if class == "String" {
+            let len = self.read_len_at(object, STRING_LEN)?;
+            return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
+        }
+        let fields = self
+            .fields(&class)?
+            .into_iter()
+            .map(|field| {
+                let place = Place {
+                    address: add(object, field.offset)?,
+                    ty: field.ty,
+                };
+                Ok((field.name.clone(), self.read_field(place)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Value::Object { class, fields })
+    }
+
+    /// What `place` holds, as an object's fields show it: an object, a
+    /// String among them, by its class alone.
+    fn read_field(&mut self, place: Place) -> Result<Value> {
         match self.ty(place)? {
             Type::Int => self.read_int(place.address),
             Type::Bool => Ok(Value::Bool(self.read::<1>(place.address)?[0] != 0)),
-            Type::Reference => {
-                let object = self.read_pointer(place.address)?;
-                if object == 0 {
-                    return Ok(Value::Null);
-                }
-                let class = self.class_name(object)?;
-                if !expand_fields {
-                    return Ok(Value::Ref { class });
-                }
-                if class == "String" {
-                    let len = self.read_len_at(object, STRING_LEN)?;
-                    return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
-                }
-                let fields = self
-                    .fields(&class)?
-                    .into_iter()
-                    .map(|field| {
-                        let place = Place {
-                            address: add(object, field.offset)?,
-                            ty: field.ty,
-                        };
-                        Ok((field.name.clone(), self.read_value(place, false)?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(Value::Object { class, fields })
-            }
+            Type::Reference => match self.read_pointer(place.address)? {
+                0 => Ok(Value::Null),
+                object => Ok(Value::Ref {
+                    class: self.class_name(object)?,
+                }),
+            },
             Type::Class { .. } => Err(Error::UnsupportedType),
         }
     }
@@ -336,10 +322,6 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
         String::from_utf8(text).map_err(|_| Error::InvalidText)
     }
-}
-
-fn optimized_out() -> Value {
-    Value::Unavailable("optimized out".to_owned())
 }
 
 fn add(address: u64, offset: u64) -> Result<u64> {
