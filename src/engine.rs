@@ -271,7 +271,7 @@ impl<P: Process> Engine<P> {
                 self.breakpoints.unplant(&mut self.process)?;
             }
             let outcome = result?;
-            if matches!(outcome.stop, Stop::Trapped | Stop::SoftwareBreakpoint) {
+            if outcome.stop == Stop::SoftwareBreakpoint {
                 let mut regs = self.process.regs()?;
                 let trap = arch::trap_address(regs.rip);
                 if self.breakpoints.has_site(trap) {
@@ -361,7 +361,7 @@ impl<P: Process> Engine<P> {
                 }
                 current = self.process.regs()?;
                 if self.breakpoints.user_at(current.rip).is_some() {
-                    return self.report(AdvanceResult::new(Stop::Trapped));
+                    return self.report(AdvanceResult::new(Stop::SoftwareBreakpoint));
                 }
             }
             if let Some(here) = self.debug.lines.statement_at(current.rip)
@@ -449,7 +449,7 @@ impl<P: Process> Engine<P> {
         }
         Ok(vec![match result.stop {
             // A step or a trap; either way, a user breakpoint here is hit.
-            Stop::Trapped | Stop::SoftwareBreakpoint | Stop::SingleStep | Stop::HardwareTrap => {
+            Stop::SoftwareBreakpoint | Stop::SingleStep | Stop::HardwareTrap => {
                 let pc = self.process.regs()?.rip;
                 let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
                 match self.breakpoints.user_at(pc) {

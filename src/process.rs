@@ -16,9 +16,6 @@ pub use nix::Result;
 /// Why the debuggee stopped running after a resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// Unclassified trap for scripted/legacy processes. Live Linux backends
-    /// return the specific causes below; this variant permits int3 RIP repair.
-    Trapped,
     /// Linux TRAP_BRKPT or SI_KERNEL (the x86 int3 trap).
     SoftwareBreakpoint,
     /// Linux TRAP_TRACE. DR6 may also indicate a data watch.
@@ -39,11 +36,7 @@ impl Stop {
     pub fn is_trap(self) -> bool {
         matches!(
             self,
-            Self::Trapped
-                | Self::SoftwareBreakpoint
-                | Self::SingleStep
-                | Self::HardwareTrap
-                | Self::OtherTrap(_)
+            Self::SoftwareBreakpoint | Self::SingleStep | Self::HardwareTrap | Self::OtherTrap(_)
         )
     }
 }

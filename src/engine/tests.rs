@@ -483,9 +483,9 @@ fn stepi_before_run_is_refused() {
 #[test]
 fn stepi_reports_the_line_of_each_new_instruction() {
     let mut engine = running([
-        (Stop::Trapped, 0x1002),
-        (Stop::Trapped, 0x1004),
-        (Stop::Trapped, 0x100c),
+        (Stop::SingleStep, 0x1002),
+        (Stop::SingleStep, 0x1004),
+        (Stop::SingleStep, 0x100c),
     ]);
     assert_eq!(
         transcript(&mut engine, "stepi\nstepi\nstepi\n"),
@@ -516,7 +516,7 @@ fn stepi_reports_signals_and_termination_then_refuses_to_resume() {
 
 #[test]
 fn stepi_outside_the_line_table_is_an_error() {
-    let mut engine = running([(Stop::Trapped, 0x2000)]);
+    let mut engine = running([(Stop::SingleStep, 0x2000)]);
     assert_eq!(
         engine.execute(&Command::StepInstruction),
         Err(Error::NoLineInfo(0x2000))
@@ -581,9 +581,9 @@ fn delete_removes_a_breakpoint_once_and_numbers_are_not_reused() {
 fn continue_plants_traps_reports_the_hit_and_steps_off_it_to_resume() {
     let mut engine = running([
         // The trap at 0x1004 fires, leaving `rip` past it.
-        (Stop::Trapped, 0x1005),
+        (Stop::SoftwareBreakpoint, 0x1005),
         // Stepping off the breakpoint, then running to the end.
-        (Stop::Trapped, 0x1008),
+        (Stop::SingleStep, 0x1008),
         (Stop::Exited(0), 0),
     ]);
     assert_eq!(
@@ -597,7 +597,7 @@ fn continue_plants_traps_reports_the_hit_and_steps_off_it_to_resume() {
 
 #[test]
 fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
-    let mut engine = running([(Stop::Trapped, 0x1005)]);
+    let mut engine = running([(Stop::SoftwareBreakpoint, 0x1005)]);
     engine.process.memory.insert(0x1004, 0x55);
     transcript(&mut engine, "break a.lo:3\ncontinue\n");
     assert_eq!(engine.process.regs.rip, 0x1004);
@@ -607,9 +607,9 @@ fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
 #[test]
 fn a_step_that_reaches_a_breakpoint_reports_the_hit() {
     let mut engine = running([
-        (Stop::Trapped, 0x1004),
-        (Stop::Trapped, 0x1002),
-        (Stop::Trapped, 0x1004),
+        (Stop::SingleStep, 0x1004),
+        (Stop::SingleStep, 0x1002),
+        (Stop::SingleStep, 0x1004),
     ]);
     assert_eq!(
         transcript(&mut engine, "break a.lo:3\nstepi\n"),
