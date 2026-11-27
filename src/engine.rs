@@ -176,13 +176,8 @@ impl<P: Process> Engine<P> {
             Command::Watch(expression) => {
                 let location = self.inspect()?.scalar_location(&expression.expr)?;
                 let number = self.next_number;
-                let watch = watchpoints::Watchpoints::prepare(
-                    &mut self.process,
-                    number,
-                    expression.text.clone(),
-                    location,
-                )?;
-                self.watches.install(&mut self.process, watch)?;
+                self.watches
+                    .add(&mut self.process, number, expression.text.clone(), location)?;
                 self.next_number += 1;
                 Ok(vec![Event::WatchpointSet {
                     n: number,

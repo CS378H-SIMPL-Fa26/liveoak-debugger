@@ -17,15 +17,6 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Validated scalar data that does not yet own hardware coverage.
-#[derive(Debug)]
-pub(super) struct PreparedWatch {
-    number: u32,
-    expression: String,
-    location: ScalarLocation,
-    value: Value,
-}
-
 #[derive(Debug)]
 pub(super) struct Watch {
     pub number: u32,
@@ -42,42 +33,27 @@ pub(super) struct Watchpoints {
 }
 
 impl Watchpoints {
-    /// Prepare without publishing a logical watch. Installation must succeed first.
-    pub fn prepare(
+    /// Watches the scalar at `location` in a free slot. A watch that fails
+    /// takes no slot and leaves the records as they were.
+    pub fn add(
+        &mut self,
         process: &mut impl Process,
         number: u32,
         expression: String,
         location: ScalarLocation,
-    ) -> Result<PreparedWatch> {
+    ) -> Result<()> {
         if !location.address.is_multiple_of(location.width() as u64) {
             return Err(Error::Alignment(location.width()));
         }
         let value = location.read(process)?;
-        Ok(PreparedWatch {
-            number,
-            expression,
-            location,
-            value,
-        })
-    }
-}
-
-impl Watchpoints {
-    pub fn install(&mut self, process: &mut impl Process, watch: PreparedWatch) -> Result<()> {
         let slot = (0..4)
             .find(|&slot| !self.records.iter().any(|w| w.slot == slot))
             .ok_or(Error::Capacity)?;
         // The address goes in first: a slot is ignored until DR7 enables it,
         // so a failure to enable leaves nothing to undo.
         let control = process.debug_reg(7)?;
-        process.set_debug_reg(slot, watch.location.address)?;
-        process.set_debug_reg(7, configure(control, slot, watch.location.width())?)?;
-        let PreparedWatch {
-            number,
-            expression,
-            location,
-            value,
-        } = watch;
+        process.set_debug_reg(slot, location.address)?;
+        process.set_debug_reg(7, configure(control, slot, location.width())?)?;
         self.records.push(Watch {
             number,
             expression,

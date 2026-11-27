@@ -864,44 +864,37 @@ fn scalar_locations_retain_addresses_and_types_across_frames() {
 }
 
 #[test]
-fn prepared_watches_validate_alignment_and_install_selects_available_slots() {
+fn watches_validate_alignment_and_reuse_freed_slots() {
     let mut engine = inspecting();
     let mut watches = watchpoints::Watchpoints::default();
     let location = inspection::ScalarLocation {
         address: 0x5110,
         kind: inspection::ScalarKind::Int,
     };
-    // Preparation reserves nothing; installation takes the first free slot.
     for id in 1..=4 {
-        let prepared =
-            watchpoints::Watchpoints::prepare(&mut engine.process, id, "watch".into(), location)
-                .unwrap();
-        watches.install(&mut engine.process, prepared).unwrap();
+        watches
+            .add(&mut engine.process, id, "watch".into(), location)
+            .unwrap();
     }
-    let prepared =
-        watchpoints::Watchpoints::prepare(&mut engine.process, 5, "full".into(), location).unwrap();
     assert!(matches!(
-        watches.install(&mut engine.process, prepared),
+        watches.add(&mut engine.process, 5, "full".into(), location),
         Err(watchpoints::Error::Capacity)
     ));
     watches.delete(&mut engine.process, 1, false).unwrap();
-    let prepared =
-        watchpoints::Watchpoints::prepare(&mut engine.process, 5, "reuse".into(), location)
-            .unwrap();
-    watches.install(&mut engine.process, prepared).unwrap();
+    watches
+        .add(&mut engine.process, 5, "reuse".into(), location)
+        .unwrap();
     assert_eq!(watches.records.last().unwrap().slot, 0);
+    let unaligned = inspection::ScalarLocation {
+        address: 0x5111,
+        ..location
+    };
+    watches.delete(&mut engine.process, 5, false).unwrap();
     assert!(matches!(
-        watchpoints::Watchpoints::prepare(
-            &mut engine.process,
-            5,
-            "bad".into(),
-            inspection::ScalarLocation {
-                address: 0x5111,
-                ..location
-            }
-        ),
+        watches.add(&mut engine.process, 6, "bad".into(), unaligned),
         Err(watchpoints::Error::Alignment(4))
     ));
+    assert_eq!(watches.records.len(), 3);
 }
 
 #[test]
