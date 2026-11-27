@@ -2,6 +2,7 @@
 
 mod breakpoints;
 mod inspection;
+mod watchpoints;
 
 use nix::errno::Errno;
 
@@ -28,10 +29,12 @@ pub enum Error {
     NoLine { file: String, line: u32 },
     #[error("no LiveOak code at address {0:#x}")]
     NotInProgram(u64),
-    #[error("no breakpoint number {0}")]
+    #[error("no breakpoint or watchpoint number {0}")]
     NoBreakpoint(u32),
     #[error(transparent)]
     Inspection(#[from] inspection::Error),
+    #[error(transparent)]
+    Watch(#[from] watchpoints::Error),
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -80,12 +83,36 @@ impl Origin {
     }
 }
 
+/// The complete outcome of one resume, carried through internal execution loops.
+struct AdvanceResult {
+    stop: Stop,
+    changes: Vec<watchpoints::Change>,
+    /// A watched value was written without changing.
+    unchanged_watch: bool,
+}
+
+impl AdvanceResult {
+    fn new(stop: Stop) -> Self {
+        Self {
+            stop,
+            changes: Vec::new(),
+            unchanged_watch: false,
+        }
+    }
+
+    /// Whether an internal step or run-to-return must yield to the user.
+    fn interrupts(&self) -> bool {
+        !self.stop.is_trap() || matches!(self.stop, Stop::OtherTrap(_)) || !self.changes.is_empty()
+    }
+}
+
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
     debug: DebugInfo,
     state: State,
     breakpoints: Breakpoints,
+    watches: watchpoints::Watchpoints,
     /// The number the next breakpoint or watchpoint gets.
     next_number: u32,
 }
@@ -99,6 +126,7 @@ impl<P: Process> Engine<P> {
             debug,
             state: State::Loaded,
             breakpoints: Breakpoints::default(),
+            watches: watchpoints::Watchpoints::default(),
             next_number: 1,
         }
     }
@@ -106,23 +134,40 @@ impl<P: Process> Engine<P> {
     /// Executes one command and returns what it reports, in order.
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
         match command {
-            Command::StepInstruction => Ok(vec![self.step_instruction()?]),
-            Command::Step => Ok(vec![self.step_source(StepKind::Into)?]),
-            Command::Next => Ok(vec![self.step_source(StepKind::Over)?]),
+            Command::StepInstruction => self.step_instruction(),
+            Command::Step => self.step_source(StepKind::Into),
+            Command::Next => self.step_source(StepKind::Over),
             Command::Run => {
                 self.require_loaded()?;
-                Ok(vec![self.resume()?])
+                self.resume()
             }
             Command::Continue => {
                 self.require_running()?;
-                Ok(vec![self.resume()?])
+                self.resume()
             }
             Command::Break(location) => Ok(vec![self.set_breakpoint(location)?]),
             Command::Delete(number) => {
-                if !self.breakpoints.delete(*number) {
+                if !self.breakpoints.delete(*number)
+                    && !self.watches.delete(
+                        &mut self.process,
+                        *number,
+                        self.state == State::Exited,
+                    )?
+                {
                     return Err(Error::NoBreakpoint(*number));
                 }
                 Ok(vec![])
+            }
+            Command::Watch(expression) => {
+                let location = self.inspect()?.scalar_location(&expression.expr)?;
+                let number = self.next_number;
+                self.watches
+                    .add(&mut self.process, number, expression.text.clone(), location)?;
+                self.next_number += 1;
+                Ok(vec![Event::WatchpointSet {
+                    n: number,
+                    expr: expression.text.clone(),
+                }])
             }
             Command::InfoLocals => Ok(vec![Event::Locals(self.inspect()?.locals()?)]),
             Command::Print(expression) => Ok(vec![Event::Value {
@@ -135,6 +180,9 @@ impl<P: Process> Engine<P> {
             }]),
             Command::SetVar { lvalue, value } => {
                 self.inspect()?.assign(&lvalue.expr, *value)?;
+                // As in gdb, a debugger write is not a hit; the watch compares
+                // later writes against the value it wrote.
+                self.watches.refresh(&mut self.process)?;
                 Ok(vec![])
             }
             _ => Err(Error::Unimplemented),
@@ -192,38 +240,70 @@ impl<P: Process> Engine<P> {
     }
 
     /// Lets the debuggee run until its next stop.
-    fn resume(&mut self) -> Result<Event> {
+    fn resume(&mut self) -> Result<Vec<Event>> {
         self.state = State::Running;
-        let stop = self.cont()?;
-        self.report(stop)
+        let outcome = self.cont()?;
+        self.report(outcome)
     }
 
     /// Runs the debuggee to its next stop with every breakpoint's trap
     /// planted.
-    fn cont(&mut self) -> Result<Stop> {
-        if self.breakpoints.has_site(self.process.regs()?.rip) {
+    fn cont(&mut self) -> Result<AdvanceResult> {
+        loop {
+            if self.breakpoints.has_site(self.process.regs()?.rip) {
+                let outcome = self.advance(true)?;
+                if outcome.interrupts() || self.breakpoints.has_site(self.process.regs()?.rip) {
+                    return Ok(outcome);
+                }
+            }
+            self.breakpoints.plant(&mut self.process)?;
+            let result = self.advance(false);
+            // Restore software traps even if reading a hardware hit fails.
+            if matches!(
+                &result,
+                Ok(AdvanceResult {
+                    stop: Stop::Exited(_) | Stop::Killed(_),
+                    ..
+                })
+            ) {
+                self.breakpoints.forget_planted();
+            } else {
+                self.breakpoints.unplant(&mut self.process)?;
+            }
+            let outcome = result?;
+            if outcome.stop == Stop::SoftwareBreakpoint {
+                let mut regs = self.process.regs()?;
+                let trap = arch::trap_address(regs.rip);
+                if self.breakpoints.has_site(trap) {
+                    regs.rip = trap;
+                    self.process.set_regs(&regs)?;
+                }
+            }
+            if !outcome.unchanged_watch || self.breakpoints.has_site(self.process.regs()?.rip) {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Resumes once and reads which watches the stop hit.
+    fn advance(&mut self, single_step: bool) -> Result<AdvanceResult> {
+        if single_step {
             self.process.step()?;
-            let stop = self.process.wait()?;
-            if stop != Stop::Trapped || self.breakpoints.has_site(self.process.regs()?.rip) {
-                return Ok(stop);
-            }
+        } else {
+            self.process.cont()?;
         }
-        self.breakpoints.plant(&mut self.process)?;
-        self.process.cont()?;
         let stop = self.process.wait()?;
-        match stop {
-            Stop::Exited(_) | Stop::Killed(_) => self.breakpoints.forget_planted(),
-            Stop::Trapped | Stop::Signaled(_) => self.breakpoints.unplant(&mut self.process)?,
+        let mut result = AdvanceResult::new(stop);
+        // Linux resets the DR6 that ptrace shows at every debug trap, so it
+        // holds this stop's causes alone. A write during a single step stops
+        // as the step (TRAP_TRACE), so only `cont` can stop on a write alone.
+        if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && !self.watches.records.is_empty()
+        {
+            let status = self.process.debug_reg(arch::DR_STATUS)?;
+            result.changes = self.watches.hits(&mut self.process, status)?;
+            result.unchanged_watch = stop == Stop::HardwareTrap && result.changes.is_empty();
         }
-        if stop == Stop::Trapped {
-            let mut regs = self.process.regs()?;
-            let trap = arch::trap_address(regs.rip);
-            if self.breakpoints.has_site(trap) {
-                regs.rip = trap;
-                self.process.set_regs(&regs)?;
-            }
-        }
-        Ok(stop)
+        Ok(result)
     }
 
     /// Reads the stopped debuggee's variables and memory.
@@ -249,14 +329,13 @@ impl<P: Process> Engine<P> {
         }
     }
 
-    fn step_instruction(&mut self) -> Result<Event> {
+    fn step_instruction(&mut self) -> Result<Vec<Event>> {
         self.require_running()?;
-        self.process.step()?;
-        let stop = self.process.wait()?;
-        self.report(stop)
+        let outcome = self.advance(true)?;
+        self.report(outcome)
     }
 
-    fn step_source(&mut self, kind: StepKind) -> Result<Event> {
+    fn step_source(&mut self, kind: StepKind) -> Result<Vec<Event>> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
@@ -265,31 +344,30 @@ impl<P: Process> Engine<P> {
         };
         let mut previous = start;
         loop {
-            self.process.step()?;
-            let stop = self.process.wait()?;
-            if stop != Stop::Trapped {
-                return self.report(stop);
+            let outcome = self.advance(true)?;
+            if outcome.interrupts() {
+                return self.report(outcome);
             }
             let mut current = self.process.regs()?;
             // As in gdb, a step that reaches a breakpoint stops there.
             if self.breakpoints.user_at(current.rip).is_some() {
-                return self.report(stop);
+                return self.report(outcome);
             }
             if let Some(ret) = self.entered_call(&previous, &current)?
                 && self.finishes(kind, &origin, current.rip)
             {
-                if let Some(stop) = self.finish_call(ret, current.rsp)? {
-                    return self.report(stop);
+                if let Some(outcome) = self.finish_call(ret, current.rsp)? {
+                    return self.report(outcome);
                 }
                 current = self.process.regs()?;
                 if self.breakpoints.user_at(current.rip).is_some() {
-                    return self.report(Stop::Trapped);
+                    return self.report(AdvanceResult::new(Stop::SoftwareBreakpoint));
                 }
             }
             if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
-                return Ok(Event::Stopped(here));
+                return Ok(vec![Event::Stopped(here)]);
             }
             previous = current;
         }
@@ -326,18 +404,18 @@ impl<P: Process> Engine<P> {
 
     /// Runs a call that a step has just entered, with its stack pointer at
     /// `entry_rsp`, until it returns to `ret`.
-    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<AdvanceResult>> {
         self.breakpoints.add_internal(ret);
-        let stop = self.run_to_return(ret, entry_rsp);
+        let outcome = self.run_to_return(ret, entry_rsp);
         self.breakpoints.clear_internal();
-        stop
+        outcome
     }
 
-    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<AdvanceResult>> {
         loop {
-            let stop = self.cont()?;
-            if stop != Stop::Trapped {
-                return Ok(Some(stop));
+            let outcome = self.cont()?;
+            if outcome.interrupts() {
+                return Ok(Some(outcome));
             }
             let regs = self.process.regs()?;
             // A recursive call returns to the same address while its caller's
@@ -346,16 +424,37 @@ impl<P: Process> Engine<P> {
                 return Ok(None);
             }
             if self.breakpoints.user_at(regs.rip).is_some() {
-                return Ok(Some(stop));
+                return Ok(Some(outcome));
             }
         }
     }
 
     /// The transcript event for where the debuggee stopped.
-    fn report(&mut self, stop: Stop) -> Result<Event> {
-        Ok(match stop {
+    fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
+        if !result.changes.is_empty() {
+            // A data trap stops after the store; like gdb, report where. If a
+            // breakpoint is there, gdb reports it as hit too, after the watches.
+            let pc = self.process.regs()?.rip;
+            let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
+            let mut events: Vec<Event> = result
+                .changes
+                .into_iter()
+                .map(|change| Event::WatchpointHit {
+                    n: change.number,
+                    expr: change.expression,
+                    loc: loc.clone(),
+                    old: change.old,
+                    new: change.new,
+                })
+                .collect();
+            if let Some(n) = self.breakpoints.user_at(pc) {
+                events.push(Event::BreakpointHit { n, loc });
+            }
+            return Ok(events);
+        }
+        Ok(vec![match result.stop {
             // A step or a trap; either way, a user breakpoint here is hit.
-            Stop::Trapped => {
+            Stop::SoftwareBreakpoint | Stop::SingleStep | Stop::HardwareTrap => {
                 let pc = self.process.regs()?.rip;
                 let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
                 match self.breakpoints.user_at(pc) {
@@ -363,6 +462,7 @@ impl<P: Process> Engine<P> {
                     None => Event::Stopped(loc),
                 }
             }
+            Stop::OtherTrap(_) => Event::StoppedBySignal(nix::sys::signal::Signal::SIGTRAP),
             Stop::Signaled(signal) => Event::StoppedBySignal(signal),
             Stop::Exited(code) => {
                 self.state = State::Exited;
@@ -372,7 +472,7 @@ impl<P: Process> Engine<P> {
                 self.state = State::Exited;
                 Event::Killed(signal)
             }
-        })
+        }])
     }
 }
 

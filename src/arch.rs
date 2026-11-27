@@ -63,3 +63,57 @@ pub(crate) fn named_register_mut<'a>(regs: &'a mut Regs, name: &str) -> Option<&
         _ => return None,
     })
 }
+
+/// The hardware watch slots: DR0–DR3 hold their addresses.
+pub const WATCH_SLOTS: usize = 4;
+/// DR6, which says what caused a debug trap.
+pub const DR_STATUS: usize = 6;
+/// DR7, which enables and configures the watch slots.
+pub const DR_CONTROL: usize = 7;
+
+/// Whether DR6 `status` says `slot` caused the trap (its B0–B3 bit).
+pub fn slot_hit(status: u64, slot: usize) -> bool {
+    status & (1 << slot) != 0
+}
+
+/// `control` with `slot` disabled and its condition cleared.
+pub fn disable_slot(control: u64, slot: usize) -> u64 {
+    // Each slot has a local and a global enable bit, L<n>G<n> from bit 0,
+    // and a 4-bit RW/LEN condition from bit 16.
+    control & !((0b11 << (2 * slot)) | (0b1111 << (16 + 4 * slot)))
+}
+
+/// `control` with `slot` locally enabled to trap on writes to its `width`
+/// bytes, 1, 2, 4 or 8.
+pub fn watch_writes(control: u64, slot: usize, width: usize) -> u64 {
+    const LOCAL_ENABLE: u64 = 0b01;
+    const RW_WRITE: u64 = 0b01;
+    let len = match width {
+        1 => 0b00,
+        2 => 0b01,
+        4 => 0b11,
+        8 => 0b10,
+        _ => panic!("x86-64 cannot watch {width} bytes"),
+    };
+    disable_slot(control, slot)
+        | (LOCAL_ENABLE << (2 * slot))
+        | ((RW_WRITE | (len << 2)) << (16 + 4 * slot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_writes_encodes_lengths_and_keeps_other_slots() {
+        for slot in 0..WATCH_SLOTS {
+            for (width, condition) in [(1, 0b0001), (2, 0b0101), (4, 0b1101), (8, 0b1001)] {
+                let old = 0xffff_ffff;
+                let new = watch_writes(old, slot, width);
+                assert_eq!(disable_slot(new, slot), disable_slot(old, slot));
+                assert_eq!((new >> (16 + 4 * slot)) & 0b1111, condition);
+                assert_eq!((new >> (2 * slot)) & 0b11, 0b01);
+            }
+        }
+    }
+}

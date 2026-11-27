@@ -1,0 +1,17 @@
+break watchpoints.lo:21
+run
+watch c.n
+watch *(int*)((char*)c + 16)
+watch flag
+watch count
+set var count = 9
+continue
+continue
+continue
+continue
+continue
+delete 2
+delete 3
+delete 4
+delete 5
+continue

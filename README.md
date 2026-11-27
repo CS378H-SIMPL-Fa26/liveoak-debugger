@@ -53,7 +53,7 @@ exit
   and types from the LiveOak compilation unit, and its `.eh_frame` unwind
   rules.
 - `engine` executes commands against a `Process` and `DebugInfo`, with its
-  breakpoint bookkeeping and variable inspection.
+  breakpoint and watchpoint bookkeeping and variable inspection.
 - `frontend` parses command text and runs the batch and interactive modes.
   `command` and `transcript` are the data passed between it and the engine.
 
@@ -72,3 +72,10 @@ exit
 - `transcript::write_event` is the sole event-to-text printer. The engine
   supplies base file names and a `Value::Ref` for each object held in a field;
   the printer only elides reference arguments in backtraces to `<heap>`.
+
+## Watchpoints
+
+`watch` takes an int or bool variable, field, or `*(int*)` address and holds
+one of the four x86-64 debug-register slots. It watches the address the
+expression had when it was set, so delete a watch on a local before its frame
+returns.

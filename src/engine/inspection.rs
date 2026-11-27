@@ -37,6 +37,8 @@ pub enum Error {
     ReferenceAssignment,
     #[error("expected an object reference")]
     NotReference,
+    #[error("watch requires integer or boolean memory")]
+    NotScalarMemory,
     #[error("expected an address")]
     NotAddress,
     #[error("address is out of range")]
@@ -55,6 +57,40 @@ type Result<T> = std::result::Result<T, Error>;
 struct Place {
     address: u64,
     ty: TypeId,
+}
+
+/// A resolved scalar home, independent of the currently selected frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScalarLocation {
+    pub address: u64,
+    pub kind: ScalarKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScalarKind {
+    Int,
+    Bool,
+}
+
+impl ScalarLocation {
+    pub fn width(self) -> usize {
+        match self.kind {
+            ScalarKind::Int => 4,
+            ScalarKind::Bool => 1,
+        }
+    }
+
+    pub fn read(self, process: &mut impl Process) -> Result<Value> {
+        add(self.address, self.width() as u64)?;
+        let mut bytes = [0; 4];
+        process
+            .read_mem(self.address, &mut bytes[..self.width()])
+            .map_err(|_| Error::Memory(self.address))?;
+        Ok(match self.kind {
+            ScalarKind::Int => Value::Int(i64::from(i32::from_le_bytes(bytes))),
+            ScalarKind::Bool => Value::Bool(bytes[0] != 0),
+        })
+    }
 }
 
 pub(crate) struct Inspection<'a, P> {
@@ -112,6 +148,16 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
     }
 
+    pub fn scalar_location(&mut self, expr: &Expr) -> Result<ScalarLocation> {
+        let (address, ty) = self.memory(expr)?.ok_or(Error::NotScalarMemory)?;
+        let kind = match ty {
+            Type::Int => ScalarKind::Int,
+            Type::Bool => ScalarKind::Bool,
+            Type::Reference | Type::Class { .. } => return Err(Error::NotScalarMemory),
+        };
+        Ok(ScalarLocation { address, kind })
+    }
+
     /// `x/1dw`: the int at the address that `expr`'s value is, as gdb takes
     /// it. A reference gives its pointer, so `x/1dw c` reads the object's
     /// first word, and an `*(int*)` form gives the int it reads.
@@ -125,21 +171,13 @@ impl<'a, P: Process> Inspection<'a, P> {
             Literal::Int(value) => value,
             Literal::Bool(value) => i64::from(value),
         };
-        let (address, ty) = match destination {
-            Expr::Register(name) => {
-                let register = arch::named_register_mut(&mut self.regs, name)
-                    .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
-                *register = value as u64;
-                self.process.set_regs(&self.regs)?;
-                return Ok(());
-            }
-            Expr::Name(_) | Expr::Field(..) => {
-                let place = self.resolve(destination)?;
-                (place.address, self.ty(place)?)
-            }
-            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
-            Expr::Int(_) => return Err(Error::NotAssignable),
-        };
+        if let Expr::Register(name) = destination {
+            let register = arch::named_register_mut(&mut self.regs, name)
+                .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
+            *register = value as u64;
+            return Ok(self.process.set_regs(&self.regs)?);
+        }
+        let (address, ty) = self.memory(destination)?.ok_or(Error::NotAssignable)?;
         match ty {
             // Like gdb, an int destination keeps the literal's low 32 bits.
             Type::Int => self.write_mem(address, &(value as i32).to_le_bytes()),
@@ -147,6 +185,19 @@ impl<'a, P: Process> Inspection<'a, P> {
             Type::Reference => Err(Error::ReferenceAssignment),
             Type::Class { .. } => Err(Error::UnsupportedType),
         }
+    }
+
+    /// The address and type of the memory that `expr` names, if it names
+    /// memory: a variable, a field, or an `*(int*)` form.
+    fn memory(&mut self, expr: &Expr) -> Result<Option<(u64, &'a Type)>> {
+        Ok(Some(match expr {
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                (place.address, self.ty(place)?)
+            }
+            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
+            Expr::Register(_) | Expr::Int(_) => return Ok(None),
+        }))
     }
 
     fn write_mem(&mut self, address: u64, bytes: &[u8]) -> Result<()> {

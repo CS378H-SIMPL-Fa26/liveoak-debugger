@@ -44,9 +44,11 @@ impl PtraceProcess {
             pid: Some(pid),
             pending: None,
         };
-        if process.wait()? != Stop::Trapped {
+        if !process.wait()?.is_trap() {
             return Err(io::Error::other("the debuggee did not stop at exec"));
         }
+        // The synthetic exec trap is consumed, even on kernels reporting SI_USER.
+        process.pending = None;
         // Never leave a debuggee running if the debugger dies.
         ptrace::setoptions(pid, ptrace::Options::PTRACE_O_EXITKILL)?;
         Ok(process)
@@ -162,12 +164,12 @@ impl Process for PtraceProcess {
         ptrace::setregs(pid, all)
     }
 
-    fn debug_reg(&mut self, _index: usize) -> Result<u64> {
-        todo!()
+    fn debug_reg(&mut self, index: usize) -> Result<u64> {
+        Ok(ptrace::read_user(self.pid()?, debug_offset(index)?)? as u64)
     }
 
-    fn set_debug_reg(&mut self, _index: usize, _value: u64) -> Result<()> {
-        todo!()
+    fn set_debug_reg(&mut self, index: usize, value: u64) -> Result<()> {
+        ptrace::write_user(self.pid()?, debug_offset(index)?, value as c_long)
     }
 
     fn cont(&mut self) -> Result<()> {
@@ -188,7 +190,20 @@ impl Process for PtraceProcess {
             match waitpid(pid, None) {
                 Err(Errno::EINTR) => {}
                 Err(error) => return Err(error),
-                Ok(WaitStatus::Stopped(_, Signal::SIGTRAP)) => return Ok(Stop::Trapped),
+                Ok(WaitStatus::Stopped(_, Signal::SIGTRAP)) => {
+                    let info = ptrace::getsiginfo(pid)?;
+                    return Ok(match info.si_code {
+                        nix::libc::TRAP_BRKPT | nix::libc::SI_KERNEL => Stop::SoftwareBreakpoint,
+                        nix::libc::TRAP_TRACE => Stop::SingleStep,
+                        nix::libc::TRAP_HWBKPT => Stop::HardwareTrap,
+                        code => {
+                            if code <= 0 {
+                                self.pending = Some(Signal::SIGTRAP);
+                            }
+                            Stop::OtherTrap(code)
+                        }
+                    });
+                }
                 Ok(WaitStatus::Stopped(_, signal)) => {
                     self.pending = Some(signal);
                     return Ok(Stop::Signaled(signal));
@@ -216,6 +231,30 @@ impl Drop for PtraceProcess {
                     break;
                 }
             }
+        }
+    }
+}
+
+// DR4/DR5 are reserved, not usable aliases on modern x86-64 Linux.
+fn debug_offset(index: usize) -> Result<ptrace::AddressType> {
+    if !matches!(index, 0..=3 | 6 | 7) {
+        return Err(Errno::EINVAL);
+    }
+    Ok(
+        (std::mem::offset_of!(nix::libc::user, u_debugreg) + index * size_of::<u64>())
+            as ptrace::AddressType,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn debug_register_offsets_validate_indices() {
+        assert_eq!(debug_offset(0).unwrap() as usize, 848);
+        assert_eq!(debug_offset(7).unwrap() as usize, 904);
+        for index in [4, 5, 8, usize::MAX] {
+            assert_eq!(debug_offset(index), Err(Errno::EINVAL));
         }
     }
 }

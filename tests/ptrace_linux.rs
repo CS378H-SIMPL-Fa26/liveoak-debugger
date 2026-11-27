@@ -91,3 +91,48 @@ fn memory_and_registers_can_be_rewritten() {
     assert_eq!(process.wait().unwrap(), Stop::Signaled(Signal::SIGILL));
     assert_eq!(process.regs().unwrap().rip, start + 9);
 }
+
+#[test]
+fn hardware_write_traps_preserve_pc_and_report_all_slots() {
+    let program = Program::assemble(
+        "hardware",
+        concat!(
+            "  mov dword ptr [rsp-8], 0\n",
+            "  inc dword ptr [rsp-8]\n",
+            "  inc dword ptr [rsp-8]\n",
+            "  mov byte ptr [rsp-16], 1\n",
+            "  mov edi, dword ptr [rsp-8]\n",
+            "  mov eax, 60\n  syscall\n"
+        ),
+    );
+    let mut process = PtraceProcess::launch(&program.path).unwrap();
+    let regs = process.regs().unwrap();
+    let address = regs.rsp - 8;
+    process.write_mem(address, &0_i32.to_le_bytes()).unwrap();
+    process.write_mem(regs.rsp - 16, &[0]).unwrap();
+    for index in [4, 5, 8, usize::MAX] {
+        assert!(process.debug_reg(index).is_err());
+        assert!(process.set_debug_reg(index, 0).is_err());
+    }
+    process.set_debug_reg(0, address).unwrap();
+    process.set_debug_reg(1, address).unwrap();
+    process.set_debug_reg(2, regs.rsp - 16).unwrap();
+    let control = process.debug_reg(7).unwrap();
+    process.set_debug_reg(7, control | 0x01dd_0015).unwrap();
+    let mut previous_pc = regs.rip;
+    for (value, slots) in [(0, 3), (1, 3), (2, 3), (2, 4)] {
+        process.cont().unwrap();
+        assert_eq!(process.wait().unwrap(), Stop::HardwareTrap);
+        let pc = process.regs().unwrap().rip;
+        assert!(pc > previous_pc, "a watched store was executed twice");
+        previous_pc = pc;
+        // Linux resets DR6 at each trap: the last stop shows slot 2 alone.
+        assert_eq!(process.debug_reg(6).unwrap() & 15, slots);
+        let mut bytes = [0; 4];
+        process.read_mem(address, &mut bytes).unwrap();
+        assert_eq!(i32::from_le_bytes(bytes), value);
+    }
+    process.set_debug_reg(7, control).unwrap();
+    process.cont().unwrap();
+    assert_eq!(process.wait().unwrap(), Stop::Exited(2));
+}
