@@ -2,7 +2,6 @@
 
 mod breakpoints;
 mod inspection;
-#[allow(dead_code)]
 mod watchpoints;
 
 use nix::errno::Errno;
@@ -30,10 +29,12 @@ pub enum Error {
     NoLine { file: String, line: u32 },
     #[error("no LiveOak code at address {0:#x}")]
     NotInProgram(u64),
-    #[error("no breakpoint number {0}")]
+    #[error("no breakpoint or watchpoint number {0}")]
     NoBreakpoint(u32),
     #[error(transparent)]
     Inspection(#[from] inspection::Error),
+    #[error(transparent)]
+    Watch(#[from] watchpoints::Error),
     #[error("not implemented yet")]
     Unimplemented,
     #[error(transparent)]
@@ -88,6 +89,7 @@ pub struct Engine<P: Process> {
     debug: DebugInfo,
     state: State,
     breakpoints: Breakpoints,
+    watches: watchpoints::Watchpoints,
     /// The number the next breakpoint or watchpoint gets.
     next_number: u32,
 }
@@ -101,6 +103,7 @@ impl<P: Process> Engine<P> {
             debug,
             state: State::Loaded,
             breakpoints: Breakpoints::default(),
+            watches: watchpoints::Watchpoints::default(),
             next_number: 1,
         }
     }
@@ -121,10 +124,32 @@ impl<P: Process> Engine<P> {
             }
             Command::Break(location) => Ok(vec![self.set_breakpoint(location)?]),
             Command::Delete(number) => {
-                if !self.breakpoints.delete(*number) {
+                if !self.breakpoints.delete(*number)
+                    && !self.watches.delete(
+                        &mut self.process,
+                        *number,
+                        self.state == State::Exited,
+                    )?
+                {
                     return Err(Error::NoBreakpoint(*number));
                 }
                 Ok(vec![])
+            }
+            Command::Watch(expression) => {
+                let location = self.inspect()?.scalar_location(&expression.expr)?;
+                let number = self.next_number;
+                let watch = self.watches.prepare(
+                    &mut self.process,
+                    number,
+                    expression.text.clone(),
+                    location,
+                )?;
+                self.watches.install(&mut self.process, watch)?;
+                self.next_number += 1;
+                Ok(vec![Event::WatchpointSet {
+                    n: number,
+                    expr: expression.text.clone(),
+                }])
             }
             Command::InfoLocals => Ok(vec![Event::Locals(self.inspect()?.locals()?)]),
             Command::Print(expression) => Ok(vec![Event::Value {

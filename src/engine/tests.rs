@@ -24,6 +24,8 @@ struct Scripted {
     stops: VecDeque<(Stop, u64)>,
     regs: Regs,
     memory: HashMap<u64, u8>,
+    debug_regs: [u64; 8],
+    fail_debug_write: Option<usize>,
     /// The addresses holding a trap at each `cont`.
     traps_at_cont: Vec<Vec<u64>>,
 }
@@ -71,12 +73,16 @@ impl Process for Scripted {
         Ok(())
     }
 
-    fn debug_reg(&mut self, _: usize) -> process::Result<u64> {
-        unreachable!()
+    fn debug_reg(&mut self, index: usize) -> process::Result<u64> {
+        Ok(self.debug_regs[index])
     }
 
-    fn set_debug_reg(&mut self, _: usize, _: u64) -> process::Result<()> {
-        unreachable!()
+    fn set_debug_reg(&mut self, index: usize, value: u64) -> process::Result<()> {
+        if self.fail_debug_write == Some(index) {
+            return Err(Errno::EIO);
+        }
+        self.debug_regs[index] = value;
+        Ok(())
     }
 
     fn cont(&mut self) -> process::Result<()> {
@@ -887,4 +893,42 @@ fn logical_watches_validate_alignment_capacity_and_keep_fixed_values() {
         ),
         Err(watchpoints::Error::Alignment(4))
     ));
+}
+
+#[test]
+fn hardware_install_delete_and_failure_preserve_watches_and_ids() {
+    let mut engine = inspecting();
+    assert_eq!(
+        transcript(
+            &mut engine,
+            "break main\nwatch count\nwatch flag\nwatch this.score\nwatch this.ready\n"
+        ),
+        "Breakpoint 1 at a.lo:2 (main)\nHardware watchpoint 2: count\nHardware watchpoint 3: flag\nHardware watchpoint 4: this.score\nHardware watchpoint 5: this.ready\n"
+    );
+    let full = engine.process.debug_regs;
+    assert!(matches!(
+        set(&mut engine, "watch n"),
+        Err(Error::Watch(watchpoints::Error::Capacity))
+    ));
+    assert_eq!(engine.process.debug_regs, full);
+    set(&mut engine, "delete 3").unwrap();
+    let before = engine.process.debug_regs;
+    engine.process.fail_debug_write = Some(7);
+    assert!(set(&mut engine, "watch n").is_err());
+    assert_eq!(engine.next_number, 6);
+    assert_eq!(engine.watches.records.len(), 3);
+    assert_eq!(engine.process.debug_regs, before);
+    assert!(set(&mut engine, "delete 2").is_err());
+    assert_eq!(engine.watches.records.len(), 3);
+    engine.process.fail_debug_write = None;
+    assert_eq!(
+        transcript(&mut engine, "watch n\n"),
+        "Hardware watchpoint 6: n\n"
+    );
+    assert_eq!(engine.watches.records.last().unwrap().slot, 1);
+    assert_eq!(engine.process.debug_regs[0], before[0]);
+    assert_eq!(engine.process.debug_regs[2], before[2]);
+    engine.state = State::Exited;
+    engine.process.fail_debug_write = Some(7);
+    set(&mut engine, "delete 2").unwrap();
 }

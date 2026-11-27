@@ -162,12 +162,12 @@ impl Process for PtraceProcess {
         ptrace::setregs(pid, all)
     }
 
-    fn debug_reg(&mut self, _index: usize) -> Result<u64> {
-        todo!()
+    fn debug_reg(&mut self, index: usize) -> Result<u64> {
+        Ok(ptrace::read_user(self.pid()?, debug_offset(index)?)? as u64)
     }
 
-    fn set_debug_reg(&mut self, _index: usize, _value: u64) -> Result<()> {
-        todo!()
+    fn set_debug_reg(&mut self, index: usize, value: u64) -> Result<()> {
+        ptrace::write_user(self.pid()?, debug_offset(index)?, value as c_long)
     }
 
     fn cont(&mut self) -> Result<()> {
@@ -216,6 +216,30 @@ impl Drop for PtraceProcess {
                     break;
                 }
             }
+        }
+    }
+}
+
+// DR4/DR5 are reserved, not usable aliases on modern x86-64 Linux.
+fn debug_offset(index: usize) -> Result<ptrace::AddressType> {
+    if !matches!(index, 0..=3 | 6 | 7) {
+        return Err(Errno::EINVAL);
+    }
+    Ok(
+        (std::mem::offset_of!(nix::libc::user, u_debugreg) + index * size_of::<u64>())
+            as ptrace::AddressType,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn debug_register_offsets_validate_indices() {
+        assert_eq!(debug_offset(0).unwrap() as usize, 848);
+        assert_eq!(debug_offset(7).unwrap() as usize, 904);
+        for index in [4, 5, 8, usize::MAX] {
+            assert_eq!(debug_offset(index), Err(Errno::EINVAL));
         }
     }
 }

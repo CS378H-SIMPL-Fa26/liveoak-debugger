@@ -61,20 +61,17 @@ struct Place {
 
 /// A resolved scalar home, independent of the currently selected frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) struct ScalarLocation {
     pub address: u64,
     pub kind: ScalarKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum ScalarKind {
     Int,
     Bool,
 }
 
-#[allow(dead_code)]
 impl ScalarLocation {
     pub fn width(self) -> usize {
         match self.kind {
@@ -151,7 +148,6 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
     }
 
-    #[allow(dead_code)]
     pub fn scalar_location(&mut self, expr: &Expr) -> Result<ScalarLocation> {
         let (address, kind) = match expr {
             Expr::Name(_) | Expr::Field(..) => {
