@@ -45,31 +45,6 @@ quit
 exit
 ```
 
-`set var` writes a local, parameter, global, field (including `this.field`
-and nested fields), full-width register, or `*(int*)` address expression.
-Values are integer or boolean literals. Integers in memory must fit signed
-32-bit storage; boolean destinations store 0 for zero and 1 otherwise.
-Boolean literals used for integers/registers become 0 or 1. Registers accept
-signed 64-bit integers and preserve their two's-complement bit pattern.
-Reference replacement is currently rejected. Successful assignments emit no
-transcript output; invalid locations and values report errors.
-
-Assignment reuses inspection's DWARF home-slot and field resolution. Memory
-writes contain exactly four bytes for an int or one for a bool; the ptrace
-backend preserves the remaining bytes of each affected machine word. Register
-writes start from the stopped process's current register snapshot.
-
-Run the optional LiveOak assignment test on genuine Linux x86-64 after compiling
-`tests/fixtures/inspection.lo` with `-g`:
-
-```sh
-LIVEOAK_INSPECTION_BINARY=/absolute/path/to/inspection cargo test \
-  --test inspection_linux assigns_live_values_and_changes_execution -- --ignored
-```
-
-The live ptrace tests (`tests/ptrace_linux.rs`) run only on Linux x86-64 and
-assemble their debuggees with `cc`.
-
 ## Layout
 
 - `process` is the boundary to the debuggee: the `Process` trait, with a
