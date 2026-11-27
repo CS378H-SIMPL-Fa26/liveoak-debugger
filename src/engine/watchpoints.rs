@@ -1,5 +1,6 @@
 //! Fixed-address scalar watches, one hardware slot per user-visible record.
 use super::inspection::{self, ScalarLocation};
+use crate::arch;
 use crate::process::Process;
 use crate::transcript::Value;
 
@@ -46,14 +47,17 @@ impl Watchpoints {
             return Err(Error::Alignment(location.width()));
         }
         let value = location.read(process)?;
-        let slot = (0..4)
+        let slot = (0..arch::WATCH_SLOTS)
             .find(|&slot| !self.records.iter().any(|w| w.slot == slot))
             .ok_or(Error::Capacity)?;
         // The address goes in first: a slot is ignored until DR7 enables it,
         // so a failure to enable leaves nothing to undo.
-        let control = process.debug_reg(7)?;
+        let control = process.debug_reg(arch::DR_CONTROL)?;
         process.set_debug_reg(slot, location.address)?;
-        process.set_debug_reg(7, configure(control, slot, location.width())?)?;
+        process.set_debug_reg(
+            arch::DR_CONTROL,
+            arch::watch_writes(control, slot, location.width()),
+        )?;
         self.records.push(Watch {
             number,
             expression,
@@ -75,34 +79,12 @@ impl Watchpoints {
         };
         if !exited {
             let slot = self.records[index].slot;
-            let control = process.debug_reg(7)?;
-            process.set_debug_reg(7, control & !slot_mask(slot))?;
+            let control = process.debug_reg(arch::DR_CONTROL)?;
+            process.set_debug_reg(arch::DR_CONTROL, arch::disable_slot(control, slot))?;
         }
         self.records.remove(index);
         Ok(true)
     }
-}
-
-fn slot_mask(slot: usize) -> u64 {
-    (3 << (2 * slot)) | (15 << (16 + 4 * slot))
-}
-
-fn configure(
-    control: u64,
-    slot: usize,
-    width: usize,
-) -> std::result::Result<u64, nix::errno::Errno> {
-    if slot >= 4 {
-        return Err(nix::errno::Errno::EINVAL);
-    }
-    let length = match width {
-        1 => 0,
-        2 => 1,
-        4 => 3,
-        8 => 2,
-        _ => return Err(nix::errno::Errno::EINVAL),
-    };
-    Ok((control & !slot_mask(slot)) | (1 << (2 * slot)) | ((1 | (length << 2)) << (16 + 4 * slot)))
 }
 
 /// A watched value that a write changed.
@@ -130,7 +112,7 @@ impl Watchpoints {
     /// The changes among the watches whose slots DR6 `status` reports hit,
     /// in number order. Reads every value before updating any.
     pub fn hits(&mut self, process: &mut impl Process, status: u64) -> Result<Vec<Change>> {
-        let hit = |watch: &Watch| status & (1 << watch.slot) != 0;
+        let hit = |watch: &Watch| arch::slot_hit(status, watch.slot);
         let values = self
             .records
             .iter()
@@ -150,24 +132,5 @@ impl Watchpoints {
                 new: value,
             })
             .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn encodes_write_lengths_and_preserves_other_fields() {
-        for slot in 0..4 {
-            for (width, bits) in [(1, 1), (2, 5), (4, 13), (8, 9)] {
-                let old = 0xffff_ffff;
-                let new = configure(old, slot, width).unwrap();
-                assert_eq!(new & !slot_mask(slot), old & !slot_mask(slot));
-                assert_eq!((new >> (16 + 4 * slot)) & 15, bits);
-                assert_eq!((new >> (2 * slot)) & 3, 1);
-            }
-        }
-        assert!(configure(0, 4, 4).is_err());
-        assert!(configure(0, 0, 3).is_err());
     }
 }

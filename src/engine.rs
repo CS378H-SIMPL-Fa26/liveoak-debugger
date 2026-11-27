@@ -299,7 +299,7 @@ impl<P: Process> Engine<P> {
         // as the step (TRAP_TRACE), so only `cont` can stop on a write alone.
         if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && !self.watches.records.is_empty()
         {
-            let status = self.process.debug_reg(6)?;
+            let status = self.process.debug_reg(arch::DR_STATUS)?;
             result.changes = self.watches.hits(&mut self.process, status)?;
             result.unchanged_watch = stop == Stop::HardwareTrap && result.changes.is_empty();
         }
