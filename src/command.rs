@@ -26,10 +26,7 @@ pub enum Command {
     /// `x/1dw <expr>`
     Examine(Expression),
     /// `set var <lvalue> = <value>`
-    SetVar {
-        lvalue: Expression,
-        value: Expression,
-    },
+    SetVar { lvalue: Expression, value: Literal },
     /// `watch <expr>`
     Watch(Expression),
 }
@@ -54,13 +51,18 @@ pub enum Expr {
     Field(Box<Expr>, String),
     /// A register such as `$rax`, stored without the `$`.
     Register(String),
-    /// An integer: a `set var` value, or an address under `*(int*)`.
+    /// An address under `*(int*)`.
     Int(i64),
-    /// `true` or `false`, as a `set var` value.
-    Bool(bool),
     /// `*(int*)((char*)<base> + <offset>)`, or `*(int*)<base>` with offset 0:
     /// the 32-bit int at a byte offset from an address.
     IntAt { base: Box<Expr>, offset: i64 },
+}
+
+/// The value `set var` stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Literal {
+    Int(i64),
+    Bool(bool),
 }
 
 /// An expression's syntax tree and its original spelling (excluding outer whitespace).

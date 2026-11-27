@@ -133,6 +133,10 @@ impl<P: Process> Engine<P> {
                 expr: expression.text.clone(),
                 value: self.inspect()?.examine(&expression.expr)?,
             }]),
+            Command::SetVar { lvalue, value } => {
+                self.inspect()?.assign(&lvalue.expr, *value)?;
+                Ok(vec![])
+            }
             _ => Err(Error::Unimplemented),
         }
     }

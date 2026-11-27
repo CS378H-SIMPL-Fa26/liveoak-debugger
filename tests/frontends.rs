@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Cursor};
 
-use liveoak_debugger::command::{Command, Expr, Location};
+use liveoak_debugger::command::{Command, Expr, Literal, Location};
 use liveoak_debugger::frontend::parser::{parse_command, parse_expression, parse_value};
 use liveoak_debugger::frontend::{Executor, LineReader, PROMPT, run_batch, run_repl};
 use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
@@ -54,7 +54,7 @@ fn parses_every_graded_command_form() {
             "set var c.radius = -4",
             Command::SetVar {
                 lvalue: parse_expression("c.radius").unwrap(),
-                value: parse_value("-4").unwrap(),
+                value: Literal::Int(-4),
             },
         ),
     ];
@@ -113,12 +113,12 @@ fn expressions_preserve_spelling_and_parse_address_forms() {
 
 #[test]
 fn set_var_values_are_signed_integers_or_booleans() {
-    assert_eq!(parse_value("true").unwrap().expr, Expr::Bool(true));
-    assert_eq!(parse_value("false").unwrap().expr, Expr::Bool(false));
-    assert_eq!(parse_value("0x10").unwrap().expr, Expr::Int(16));
+    assert_eq!(parse_value("true").unwrap(), Literal::Bool(true));
+    assert_eq!(parse_value("false").unwrap(), Literal::Bool(false));
+    assert_eq!(parse_value("0x10").unwrap(), Literal::Int(16));
     assert_eq!(
-        parse_value("-9223372036854775808").unwrap().expr,
-        Expr::Int(i64::MIN)
+        parse_value("-9223372036854775808").unwrap(),
+        Literal::Int(i64::MIN)
     );
 }
 

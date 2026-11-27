@@ -45,9 +45,6 @@ quit
 exit
 ```
 
-The live ptrace tests (`tests/ptrace_linux.rs`) run only on Linux x86-64 and
-assemble their debuggees with `cc`.
-
 ## Layout
 
 - `process` is the boundary to the debuggee: the `Process` trait, with a

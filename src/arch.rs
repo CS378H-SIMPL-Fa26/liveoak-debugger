@@ -35,15 +35,31 @@ pub(crate) fn dwarf_register(regs: &Regs, register: gimli::Register) -> Option<u
 }
 
 pub(crate) fn named_register(regs: &Regs, name: &str) -> Option<u64> {
-    const NAMES: [&str; 17] = [
-        "rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12",
-        "r13", "r14", "r15", "rip",
-    ];
-    if matches!(name, "eflags" | "rflags") {
-        return Some(regs.eflags);
-    }
-    NAMES
-        .iter()
-        .zip(dwarf_registers(regs))
-        .find_map(|(key, value)| (*key == name).then_some(value))
+    let mut regs = *regs;
+    named_register_mut(&mut regs, name).copied()
+}
+
+/// The register a `$name` names; `eflags` and `rflags` are the same one.
+pub(crate) fn named_register_mut<'a>(regs: &'a mut Regs, name: &str) -> Option<&'a mut u64> {
+    Some(match name {
+        "rax" => &mut regs.rax,
+        "rdx" => &mut regs.rdx,
+        "rcx" => &mut regs.rcx,
+        "rbx" => &mut regs.rbx,
+        "rsi" => &mut regs.rsi,
+        "rdi" => &mut regs.rdi,
+        "rbp" => &mut regs.rbp,
+        "rsp" => &mut regs.rsp,
+        "r8" => &mut regs.r8,
+        "r9" => &mut regs.r9,
+        "r10" => &mut regs.r10,
+        "r11" => &mut regs.r11,
+        "r12" => &mut regs.r12,
+        "r13" => &mut regs.r13,
+        "r14" => &mut regs.r14,
+        "r15" => &mut regs.r15,
+        "rip" => &mut regs.rip,
+        "eflags" | "rflags" => &mut regs.eflags,
+        _ => return None,
+    })
 }

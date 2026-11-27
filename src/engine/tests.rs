@@ -22,8 +22,7 @@ use crate::transcript::SourceLoc;
 #[derive(Default)]
 struct Scripted {
     stops: VecDeque<(Stop, u64)>,
-    rip: u64,
-    rbp: u64,
+    regs: Regs,
     memory: HashMap<u64, u8>,
     /// The addresses holding a trap at each `cont`.
     traps_at_cont: Vec<Vec<u64>>,
@@ -54,6 +53,9 @@ impl Process for Scripted {
     }
 
     fn write_mem(&mut self, addr: u64, data: &[u8]) -> process::Result<()> {
+        if addr < 0x1000 {
+            return Err(Errno::EIO);
+        }
         for (offset, &byte) in data.iter().enumerate() {
             self.memory.insert(addr + offset as u64, byte);
         }
@@ -61,16 +63,11 @@ impl Process for Scripted {
     }
 
     fn regs(&mut self) -> process::Result<Regs> {
-        Ok(Regs {
-            rip: self.rip,
-            rbp: self.rbp,
-            ..Regs::default()
-        })
+        Ok(self.regs)
     }
 
     fn set_regs(&mut self, regs: &Regs) -> process::Result<()> {
-        self.rip = regs.rip;
-        self.rbp = regs.rbp;
+        self.regs = *regs;
         Ok(())
     }
 
@@ -94,7 +91,7 @@ impl Process for Scripted {
 
     fn wait(&mut self) -> process::Result<Stop> {
         let (stop, rip) = self.stops.pop_front().expect("resumed past the script");
-        self.rip = rip;
+        self.regs.rip = rip;
         Ok(stop)
     }
 }
@@ -141,7 +138,10 @@ fn program() -> DebugInfo {
 fn running(stops: impl IntoIterator<Item = (Stop, u64)>) -> Engine<Scripted> {
     let process = Scripted {
         stops: stops.into_iter().collect(),
-        rip: 0x1000,
+        regs: Regs {
+            rip: 0x1000,
+            ..Regs::default()
+        },
         ..Scripted::default()
     };
     Engine {
@@ -282,8 +282,11 @@ fn inspected() -> DebugInfo {
 /// `out` is an `Output`.
 fn inspecting() -> Engine<Scripted> {
     let process = Scripted {
-        rip: 0x1004,
-        rbp: 0x7000,
+        regs: Regs {
+            rip: 0x1004,
+            rbp: 0x7000,
+            ..Regs::default()
+        },
         ..Scripted::default()
     };
     let mut engine = Engine {
@@ -346,7 +349,7 @@ fn info_locals_renders_each_type_and_skips_the_parameters() {
 #[test]
 fn info_locals_without_locals_says_so() {
     let mut engine = inspecting();
-    engine.process.rip = 0x1010;
+    engine.process.regs.rip = 0x1010;
     assert_eq!(transcript(&mut engine, "info locals\n"), "No locals.\n");
 }
 
@@ -374,7 +377,7 @@ fn print_finds_a_global_in_and_out_of_liveoak_code() {
         transcript(&mut engine, "print out\n"),
         "out = Output@<heap> ()\n"
     );
-    engine.process.rip = 0x2004;
+    engine.process.regs.rip = 0x2004;
     assert_eq!(
         transcript(&mut engine, "print out\n"),
         "out = Output@<heap> ()\n"
@@ -574,7 +577,7 @@ fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
     let mut engine = running([(Stop::Trapped, 0x1005)]);
     engine.process.memory.insert(0x1004, 0x55);
     transcript(&mut engine, "break a.lo:3\ncontinue\n");
-    assert_eq!(engine.process.rip, 0x1004);
+    assert_eq!(engine.process.regs.rip, 0x1004);
     assert_eq!(engine.process.memory[&0x1004], 0x55);
 }
 
@@ -589,9 +592,218 @@ fn a_step_that_reaches_a_breakpoint_reports_the_hit() {
         transcript(&mut engine, "break a.lo:3\nstepi\n"),
         "Breakpoint 1 at a.lo:3 (main)\nHit breakpoint 1: a.lo:3\n"
     );
-    engine.process.rip = 0x1000;
+    engine.process.regs.rip = 0x1000;
     assert_eq!(
         transcript(&mut engine, "next\n"),
         "Hit breakpoint 1: a.lo:3\n"
     );
+}
+
+fn set(engine: &mut Engine<Scripted>, command: &str) -> Result<Vec<Event>> {
+    engine.execute(&crate::frontend::parser::parse_command(command).unwrap())
+}
+
+#[test]
+fn assignments_write_only_the_destination_bytes_and_produce_no_output() {
+    for (destination, value, address, bytes) in [
+        (
+            "count",
+            "-2147483648",
+            CFA - 32,
+            i32::MIN.to_le_bytes().to_vec(),
+        ),
+        ("n", "2147483647", CFA - 28, i32::MAX.to_le_bytes().to_vec()),
+        (
+            "count",
+            "2147483648",
+            CFA - 32,
+            i32::MIN.to_le_bytes().to_vec(),
+        ),
+        (
+            "n",
+            "-2147483649",
+            CFA - 28,
+            i32::MAX.to_le_bytes().to_vec(),
+        ),
+        (
+            "*(int*)0x5506",
+            "0x100000005",
+            0x5506,
+            5_i32.to_le_bytes().to_vec(),
+        ),
+        ("flag", "false", CFA - 33, vec![0]),
+        ("flag", "-12", CFA - 33, vec![1]),
+        ("this.ready", "true", 0x5120, vec![1]),
+        (
+            "object.score",
+            "-4",
+            0x5110,
+            (-4_i32).to_le_bytes().to_vec(),
+        ),
+        (
+            "object.peer.score",
+            "true",
+            0x5210,
+            1_i32.to_le_bytes().to_vec(),
+        ),
+        (
+            "*(int*)((char*)object + 16)",
+            "-9",
+            0x5110,
+            (-9_i32).to_le_bytes().to_vec(),
+        ),
+        (
+            "*(int*)0x5506",
+            "-1",
+            0x5506,
+            (-1_i32).to_le_bytes().to_vec(),
+        ),
+        ("*(int*)$rbp", "17", 0x7000, 17_i32.to_le_bytes().to_vec()),
+    ] {
+        let mut engine = inspecting();
+        let mut expected = engine.process.memory.clone();
+        for (offset, byte) in bytes.into_iter().enumerate() {
+            expected.insert(address + offset as u64, byte);
+        }
+        let registers = engine.process.regs().unwrap();
+        assert_eq!(
+            transcript(&mut engine, &format!("set var {destination} = {value}\n")),
+            ""
+        );
+        assert_eq!(engine.process.memory, expected, "{destination}");
+        assert_eq!(engine.process.regs().unwrap(), registers);
+    }
+}
+
+#[test]
+fn assignment_uses_global_locations_and_local_shadowing() {
+    let mut engine = inspecting();
+    engine.debug.globals = [
+        Variable {
+            name: "global".into(),
+            parameter: false,
+            ty: INT,
+            location: VariableLocation::Address(0x5600),
+        },
+        Variable {
+            name: "count".into(),
+            parameter: false,
+            ty: INT,
+            location: VariableLocation::Address(0x5610),
+        },
+    ]
+    .into_iter()
+    .collect();
+    assert!(set(&mut engine, "set var global = -42").unwrap().is_empty());
+    assert!(set(&mut engine, "set var count = 7").unwrap().is_empty());
+    assert_eq!(
+        transcript(&mut engine, "print global\nprint count\n"),
+        "global = -42\ncount = 7\n"
+    );
+    assert!(!engine.process.memory.contains_key(&0x5610));
+}
+
+#[test]
+fn assignment_updates_each_register_without_changing_other_state() {
+    for name in [
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15", "rip", "eflags", "rflags",
+    ] {
+        let mut engine = inspecting();
+        let memory = engine.process.memory.clone();
+        let before = engine.process.regs().unwrap();
+        assert!(
+            set(
+                &mut engine,
+                &format!("set var ${name} = -9223372036854775808")
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let mut after = engine.process.regs().unwrap();
+        assert_eq!(arch::named_register(&after, name), Some(1_u64 << 63));
+        *arch::named_register_mut(&mut after, name).unwrap() =
+            arch::named_register(&before, name).unwrap();
+        assert_eq!(after, before);
+        assert_eq!(engine.process.memory, memory);
+    }
+}
+
+#[test]
+fn invalid_assignments_leave_memory_and_registers_unchanged() {
+    use inspection::Error as I;
+    for (command, expected) in [
+        ("set var object = 0", I::ReferenceAssignment),
+        ("set var missing = 1", I::UnknownVariable("missing".into())),
+        ("set var $eax = 1", I::UnknownRegister("eax".into())),
+        ("set var none.score = 1", I::Memory(0)),
+        ("set var count.score = 1", I::NotReference),
+        (
+            "set var object.missing = 1",
+            I::UnknownField {
+                class: "Child".into(),
+                field: "missing".into(),
+            },
+        ),
+        ("set var *(int*)0 = 1", I::Memory(0)),
+    ] {
+        let mut engine = inspecting();
+        let memory = engine.process.memory.clone();
+        let registers = engine.process.regs().unwrap();
+        assert_eq!(
+            set(&mut engine, command),
+            Err(Error::Inspection(expected)),
+            "{command}"
+        );
+        assert_eq!(engine.process.memory, memory);
+        assert_eq!(engine.process.regs().unwrap(), registers);
+    }
+}
+
+#[test]
+fn assignment_validates_direct_ast_input_and_address_overflow() {
+    use crate::command::{Expr, Expression, Literal};
+    for (destination, expected) in [
+        (Expr::Int(5), inspection::Error::NotAssignable),
+        (
+            Expr::IntAt {
+                base: Box::new(Expr::Int(-1)),
+                offset: 0,
+            },
+            inspection::Error::AddressOverflow,
+        ),
+        (
+            Expr::IntAt {
+                base: Box::new(Expr::Int(-1)),
+                offset: 1,
+            },
+            inspection::Error::AddressOverflow,
+        ),
+    ] {
+        let mut engine = inspecting();
+        let memory = engine.process.memory.clone();
+        assert_eq!(
+            engine.execute(&Command::SetVar {
+                lvalue: Expression {
+                    expr: destination,
+                    text: String::new()
+                },
+                value: Literal::Int(1),
+            }),
+            Err(Error::Inspection(expected))
+        );
+        assert_eq!(engine.process.memory, memory);
+    }
+}
+
+#[test]
+fn assignment_requires_a_running_debuggee() {
+    for state in [State::Loaded, State::Exited] {
+        let mut engine = inspecting();
+        engine.state = state;
+        assert_eq!(
+            set(&mut engine, "set var count = 1"),
+            Err(Error::NotRunning)
+        );
+    }
 }

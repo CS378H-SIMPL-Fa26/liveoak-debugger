@@ -1,9 +1,9 @@
-//! Evaluate inspection commands against one stop in the debuggee.
+//! Inspect and assign values against one stop in the debuggee.
 
 use nix::errno::Errno;
 
 use crate::arch;
-use crate::command::Expr;
+use crate::command::{Expr, Literal};
 use crate::debug_info::DebugInfo;
 use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::debug_info::types::{Field, Type, TypeId};
@@ -31,6 +31,10 @@ pub enum Error {
     UnknownClass(String),
     #[error("unsupported LiveOak type")]
     UnsupportedType,
+    #[error("expected an assignable name, field, register or int address")]
+    NotAssignable,
+    #[error("reference assignment is not supported")]
+    ReferenceAssignment,
     #[error("expected an object reference")]
     NotReference,
     #[error("expected an address")]
@@ -101,7 +105,6 @@ impl<'a, P: Process> Inspection<'a, P> {
             }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
-            Expr::Bool(value) => Ok(Value::Bool(*value)),
             Expr::IntAt { base, offset } => {
                 let address = self.int_address(base, *offset)?;
                 self.read_int(address)
@@ -115,6 +118,42 @@ impl<'a, P: Process> Inspection<'a, P> {
     pub fn examine(&mut self, expr: &Expr) -> Result<Value> {
         let address = self.address(expr)?;
         self.read_int(address)
+    }
+
+    pub fn assign(&mut self, destination: &Expr, value: Literal) -> Result<()> {
+        let value = match value {
+            Literal::Int(value) => value,
+            Literal::Bool(value) => i64::from(value),
+        };
+        let (address, ty) = match destination {
+            Expr::Register(name) => {
+                let register = arch::named_register_mut(&mut self.regs, name)
+                    .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
+                *register = value as u64;
+                self.process.set_regs(&self.regs)?;
+                return Ok(());
+            }
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(destination)?;
+                (place.address, self.ty(place)?)
+            }
+            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
+            Expr::Int(_) => return Err(Error::NotAssignable),
+        };
+        match ty {
+            // Like gdb, an int destination keeps the literal's low 32 bits.
+            Type::Int => self.write_mem(address, &(value as i32).to_le_bytes()),
+            Type::Bool => self.write_mem(address, &[u8::from(value != 0)]),
+            Type::Reference => Err(Error::ReferenceAssignment),
+            Type::Class { .. } => Err(Error::UnsupportedType),
+        }
+    }
+
+    fn write_mem(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        add(address, bytes.len() as u64)?;
+        self.process
+            .write_mem(address, bytes)
+            .map_err(|_| Error::Memory(address))
     }
 
     fn subprogram(&self) -> Result<&'a Subprogram> {
@@ -211,7 +250,6 @@ impl<'a, P: Process> Inspection<'a, P> {
                 let address = self.int_address(base, *offset)?;
                 Ok(i32::from_le_bytes(self.read(address)?) as u64)
             }
-            Expr::Bool(_) => Err(Error::NotAddress),
         }
     }
 
