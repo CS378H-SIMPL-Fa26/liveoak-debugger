@@ -1046,7 +1046,7 @@ fn concurrent_step_status_and_unknown_traps_are_not_swallowed() {
 }
 
 #[test]
-fn simultaneous_changes_report_in_id_order_after_slot_reuse_at_the_write_site() {
+fn simultaneous_changes_report_in_id_order_after_slot_reuse_where_they_stop() {
     let mut engine = inspecting();
     transcript(
         &mut engine,
@@ -1061,8 +1061,8 @@ fn simultaneous_changes_report_in_id_order_after_slot_reuse_at_the_write_site() 
     assert_eq!(
         transcript(&mut engine, "continue\n"),
         concat!(
-            "Hit watchpoint 2: this.score at a.lo:2\nOld value = -7\nNew value = 8\n",
-            "Hit watchpoint 3: *(int*)0x5110 at a.lo:2\nOld value = -7\nNew value = 8\n"
+            "Hit watchpoint 2: this.score at a.lo:3\nOld value = -7\nNew value = 8\n",
+            "Hit watchpoint 3: *(int*)0x5110 at a.lo:3\nOld value = -7\nNew value = 8\n"
         )
     );
     assert_eq!(engine.process.regs.rip, 0x1004);

@@ -462,14 +462,9 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
         if !result.changes.is_empty() {
-            // Data traps follow the store: RIP - 1 locates its source, but the
-            // actual resume PC must remain untouched.
-            let site = self.process.regs()?.rip.saturating_sub(1);
-            let loc = self
-                .debug
-                .lines
-                .line_of(site)
-                .ok_or(Error::NoLineInfo(site))?;
+            // A data trap stops after the store; like gdb, report where.
+            let pc = self.process.regs()?.rip;
+            let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
             return Ok(result
                 .changes
                 .into_iter()
