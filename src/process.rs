@@ -19,12 +19,33 @@ pub enum Stop {
     /// Stopped by `SIGTRAP`: a breakpoint, a single step, or a watchpoint.
     /// The engine tells these apart from `rip` and `dr6`.
     Trapped,
+    /// Linux TRAP_BRKPT or SI_KERNEL (the x86 int3 trap).
+    SoftwareBreakpoint,
+    /// Linux TRAP_TRACE. DR6 may also indicate a data watch.
+    SingleStep,
+    /// Linux TRAP_HWBKPT; DR6 identifies all hit slots and concurrent causes.
+    HardwareTrap,
+    /// Another SIGTRAP cause, retained rather than silently resumed.
+    OtherTrap(i32),
     /// Stopped by some other signal, which is delivered on the next resume.
     Signaled(Signal),
     /// Exited normally with this status.
     Exited(i32),
     /// Terminated by this signal.
     Killed(Signal),
+}
+
+impl Stop {
+    pub fn is_trap(self) -> bool {
+        matches!(
+            self,
+            Self::Trapped
+                | Self::SoftwareBreakpoint
+                | Self::SingleStep
+                | Self::HardwareTrap
+                | Self::OtherTrap(_)
+        )
+    }
 }
 
 /// The x86-64 general-purpose registers the debugger reads and writes.

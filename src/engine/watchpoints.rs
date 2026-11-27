@@ -27,10 +27,8 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub(super) struct Watch {
     pub number: u32,
-    #[allow(dead_code)]
     pub expression: String,
     pub location: ScalarLocation,
-    #[allow(dead_code)]
     pub value: Value,
     pub slot: usize,
 }
@@ -132,6 +130,69 @@ fn configure(
         _ => return Err(nix::errno::Errno::EINVAL),
     };
     Ok((control & !slot_mask(slot)) | (1 << (2 * slot)) | ((1 | (length << 2)) << (16 + 4 * slot)))
+}
+
+/// A typed change, captured before clearing status or resuming again.
+#[allow(dead_code)]
+pub(super) struct Change {
+    pub number: u32,
+    pub expression: String,
+    pub old: Value,
+    pub new: Value,
+}
+
+impl Watchpoints {
+    pub fn owned_mask(&self) -> u64 {
+        self.records.iter().fold(0, |mask, w| mask | (1 << w.slot))
+    }
+
+    /// Read every baseline before changing any, and before executing instructions.
+    pub fn refresh(&mut self, process: &mut impl Process) -> Result<()> {
+        let values = self
+            .records
+            .iter()
+            .map(|w| w.location.read(process))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for (watch, value) in self.records.iter_mut().zip(values) {
+            watch.value = value;
+        }
+        Ok(())
+    }
+
+    pub fn hits(&mut self, process: &mut impl Process, status: u64) -> Result<(u64, Vec<Change>)> {
+        let control = process.debug_reg(7)?;
+        let handled = self
+            .records
+            .iter()
+            .filter(|w| control & (3 << (2 * w.slot)) != 0)
+            .fold(0, |mask, w| mask | (1 << w.slot))
+            & status;
+        let values = self
+            .records
+            .iter()
+            .filter(|w| handled & (1 << w.slot) != 0)
+            .map(|w| Ok((w.number, w.location.read(process)?)))
+            .collect::<Result<Vec<_>>>()?;
+        process.set_debug_reg(6, status & !handled)?;
+        let mut changes = Vec::new();
+        for (number, value) in values {
+            let watch = self
+                .records
+                .iter_mut()
+                .find(|w| w.number == number)
+                .unwrap();
+            if value != watch.value {
+                changes.push(Change {
+                    number,
+                    expression: watch.expression.clone(),
+                    old: std::mem::replace(&mut watch.value, value.clone()),
+                    new: value,
+                });
+            }
+        }
+        changes.sort_by_key(|change| change.number);
+        Ok((handled, changes))
+    }
 }
 
 #[cfg(test)]

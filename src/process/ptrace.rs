@@ -44,7 +44,7 @@ impl PtraceProcess {
             pid: Some(pid),
             pending: None,
         };
-        if process.wait()? != Stop::Trapped {
+        if !process.wait()?.is_trap() {
             return Err(io::Error::other("the debuggee did not stop at exec"));
         }
         // Never leave a debuggee running if the debugger dies.
@@ -188,7 +188,15 @@ impl Process for PtraceProcess {
             match waitpid(pid, None) {
                 Err(Errno::EINTR) => {}
                 Err(error) => return Err(error),
-                Ok(WaitStatus::Stopped(_, Signal::SIGTRAP)) => return Ok(Stop::Trapped),
+                Ok(WaitStatus::Stopped(_, Signal::SIGTRAP)) => {
+                    let info = ptrace::getsiginfo(pid)?;
+                    return Ok(match info.si_code {
+                        nix::libc::TRAP_BRKPT | nix::libc::SI_KERNEL => Stop::SoftwareBreakpoint,
+                        nix::libc::TRAP_TRACE => Stop::SingleStep,
+                        nix::libc::TRAP_HWBKPT => Stop::HardwareTrap,
+                        code => Stop::OtherTrap(code),
+                    });
+                }
                 Ok(WaitStatus::Stopped(_, signal)) => {
                     self.pending = Some(signal);
                     return Ok(Stop::Signaled(signal));

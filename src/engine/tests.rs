@@ -16,6 +16,8 @@ use crate::frontend::run_batch;
 use crate::process::{self, Regs};
 use crate::transcript::{SourceLoc, Value};
 
+type StopEffects = (u64, Vec<(u64, Vec<u8>)>);
+
 /// A debuggee that reaches the next scripted stop on every resume, with
 /// the instruction pointer given alongside it. Its code is all `nop`s
 /// until something writes over them, and its first page is unmapped.
@@ -26,6 +28,9 @@ struct Scripted {
     memory: HashMap<u64, u8>,
     debug_regs: [u64; 8],
     fail_debug_write: Option<usize>,
+    fail_read: Option<u64>,
+    effects: VecDeque<StopEffects>,
+    resumes: usize,
     /// The addresses holding a trap at each `cont`.
     traps_at_cont: Vec<Vec<u64>>,
 }
@@ -45,7 +50,7 @@ impl Scripted {
 
 impl Process for Scripted {
     fn read_mem(&mut self, addr: u64, buf: &mut [u8]) -> process::Result<()> {
-        if addr < 0x1000 {
+        if addr < 0x1000 || self.fail_read == Some(addr) {
             return Err(Errno::EIO);
         }
         for (offset, byte) in buf.iter_mut().enumerate() {
@@ -86,18 +91,26 @@ impl Process for Scripted {
     }
 
     fn cont(&mut self) -> process::Result<()> {
+        self.resumes += 1;
         let traps = self.traps();
         self.traps_at_cont.push(traps);
         Ok(())
     }
 
     fn step(&mut self) -> process::Result<()> {
+        self.resumes += 1;
         Ok(())
     }
 
     fn wait(&mut self) -> process::Result<Stop> {
         let (stop, rip) = self.stops.pop_front().expect("resumed past the script");
         self.regs.rip = rip;
+        if let Some((status, writes)) = self.effects.pop_front() {
+            self.debug_regs[6] = status;
+            for (address, bytes) in writes {
+                self.write_mem(address, &bytes)?;
+            }
+        }
         Ok(stop)
     }
 }
@@ -931,4 +944,94 @@ fn hardware_install_delete_and_failure_preserve_watches_and_ids() {
     engine.state = State::Exited;
     engine.process.fail_debug_write = Some(7);
     set(&mut engine, "delete 2").unwrap();
+}
+
+#[test]
+fn unchanged_watch_continues_but_completes_requested_steps() {
+    for command in [Command::StepInstruction, Command::Step, Command::Next] {
+        let mut engine = inspecting();
+        set(&mut engine, "watch count").unwrap();
+        engine.process.regs.rip = 0x1000;
+        engine.process.stops.push_back((Stop::HardwareTrap, 0x1004));
+        engine.process.effects.push_back((1, vec![]));
+        assert_eq!(
+            engine.execute(&command).unwrap(),
+            vec![Event::Stopped(loc(3))]
+        );
+        assert_eq!(engine.process.resumes, 1);
+        assert_eq!(engine.process.debug_regs[6], 0);
+    }
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    engine
+        .process
+        .stops
+        .extend([(Stop::HardwareTrap, 0x1008), (Stop::Exited(0), 0)]);
+    engine.process.effects.push_back((1, vec![]));
+    assert_eq!(
+        engine.execute(&Command::Continue).unwrap(),
+        vec![Event::Exited(0)]
+    );
+    assert_eq!(engine.process.resumes, 2);
+}
+
+#[test]
+fn baselines_refresh_once_before_execution_and_read_errors_do_not_resume() {
+    for command in [
+        Command::Continue,
+        Command::StepInstruction,
+        Command::Step,
+        Command::Next,
+        Command::Run,
+    ] {
+        let mut engine = inspecting();
+        set(&mut engine, "watch count").unwrap();
+        set(&mut engine, "set var count = 9").unwrap();
+        assert_eq!(engine.watches.records[0].value, Value::Int(5));
+        if command == Command::Run {
+            engine.state = State::Loaded;
+        }
+        engine.process.fail_read = Some(CFA - 32);
+        assert!(engine.execute(&command).is_err());
+        assert_eq!(engine.process.resumes, 0);
+        engine.process.fail_read = None;
+        engine.process.stops.push_back((Stop::Exited(0), 0));
+        engine.execute(&command).unwrap();
+        assert_eq!(engine.watches.records[0].value, Value::Int(9));
+    }
+}
+
+#[test]
+fn repair_step_processes_watch_without_rewinding_or_running_again() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    set(&mut engine, "break *0x1004").unwrap();
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1005));
+    engine
+        .process
+        .effects
+        .push_back((1, vec![(CFA - 32, 6_i32.to_le_bytes().to_vec())]));
+    engine.execute(&Command::Continue).unwrap();
+    assert_eq!(engine.changes.len(), 1);
+    assert_eq!(engine.watches.records[0].value, Value::Int(6));
+    assert_eq!(engine.process.regs.rip, 0x1005);
+    assert_eq!(engine.process.resumes, 1);
+    assert!(engine.process.traps().is_empty());
+}
+
+#[test]
+fn concurrent_step_status_and_unknown_traps_are_not_swallowed() {
+    for (stop, status) in [
+        (Stop::HardwareTrap, 1 | (1 << 14)),
+        (Stop::SingleStep, 1),
+        (Stop::HardwareTrap, 3),
+        (Stop::OtherTrap(-6), 0),
+    ] {
+        let mut engine = inspecting();
+        set(&mut engine, "watch count").unwrap();
+        engine.process.stops.push_back((stop, 0x1008));
+        engine.process.effects.push_back((status, vec![]));
+        assert!(!engine.execute(&Command::Continue).unwrap().is_empty());
+        assert_eq!(engine.process.resumes, 1);
+    }
 }
