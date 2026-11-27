@@ -149,18 +149,11 @@ impl<'a, P: Process> Inspection<'a, P> {
     }
 
     pub fn scalar_location(&mut self, expr: &Expr) -> Result<ScalarLocation> {
-        let (address, kind) = match expr {
-            Expr::Name(_) | Expr::Field(..) => {
-                let place = self.resolve(expr)?;
-                let kind = match self.ty(place)? {
-                    Type::Int => ScalarKind::Int,
-                    Type::Bool => ScalarKind::Bool,
-                    _ => return Err(Error::NotScalarMemory),
-                };
-                (place.address, kind)
-            }
-            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, ScalarKind::Int),
-            _ => return Err(Error::NotScalarMemory),
+        let (address, ty) = self.memory(expr)?.ok_or(Error::NotScalarMemory)?;
+        let kind = match ty {
+            Type::Int => ScalarKind::Int,
+            Type::Bool => ScalarKind::Bool,
+            Type::Reference | Type::Class { .. } => return Err(Error::NotScalarMemory),
         };
         Ok(ScalarLocation { address, kind })
     }
@@ -178,21 +171,13 @@ impl<'a, P: Process> Inspection<'a, P> {
             Literal::Int(value) => value,
             Literal::Bool(value) => i64::from(value),
         };
-        let (address, ty) = match destination {
-            Expr::Register(name) => {
-                let register = arch::named_register_mut(&mut self.regs, name)
-                    .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
-                *register = value as u64;
-                self.process.set_regs(&self.regs)?;
-                return Ok(());
-            }
-            Expr::Name(_) | Expr::Field(..) => {
-                let place = self.resolve(destination)?;
-                (place.address, self.ty(place)?)
-            }
-            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
-            Expr::Int(_) => return Err(Error::NotAssignable),
-        };
+        if let Expr::Register(name) = destination {
+            let register = arch::named_register_mut(&mut self.regs, name)
+                .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
+            *register = value as u64;
+            return Ok(self.process.set_regs(&self.regs)?);
+        }
+        let (address, ty) = self.memory(destination)?.ok_or(Error::NotAssignable)?;
         match ty {
             // Like gdb, an int destination keeps the literal's low 32 bits.
             Type::Int => self.write_mem(address, &(value as i32).to_le_bytes()),
@@ -200,6 +185,19 @@ impl<'a, P: Process> Inspection<'a, P> {
             Type::Reference => Err(Error::ReferenceAssignment),
             Type::Class { .. } => Err(Error::UnsupportedType),
         }
+    }
+
+    /// The address and type of the memory that `expr` names, if it names
+    /// memory: a variable, a field, or an `*(int*)` form.
+    fn memory(&mut self, expr: &Expr) -> Result<Option<(u64, &'a Type)>> {
+        Ok(Some(match expr {
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                (place.address, self.ty(place)?)
+            }
+            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
+            Expr::Register(_) | Expr::Int(_) => return Ok(None),
+        }))
     }
 
     fn write_mem(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
