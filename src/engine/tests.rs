@@ -14,7 +14,7 @@ use crate::debug_info::types::{Field, Type, TypeId};
 use crate::frontend::parser::parse_expression;
 use crate::frontend::run_batch;
 use crate::process::{self, Regs};
-use crate::transcript::SourceLoc;
+use crate::transcript::{SourceLoc, Value};
 
 /// A debuggee that reaches the next scripted stop on every resume, with
 /// the instruction pointer given alongside it. Its code is all `nop`s
@@ -804,6 +804,38 @@ fn assignment_requires_a_running_debuggee() {
         assert_eq!(
             set(&mut engine, "set var count = 1"),
             Err(Error::NotRunning)
+        );
+    }
+}
+
+#[test]
+fn scalar_locations_retain_addresses_and_types_across_frames() {
+    let mut engine = inspecting();
+    for (expr, address, value) in [
+        ("count", CFA - 32, Value::Int(5)),
+        ("n", CFA - 28, Value::Int(3)),
+        ("flag", CFA - 33, Value::Bool(true)),
+        ("object.score", 0x5110, Value::Int(-7)),
+        ("this.ready", 0x5120, Value::Bool(true)),
+        ("*(int*)0x5110", 0x5110, Value::Int(-7)),
+    ] {
+        let location = engine
+            .inspect()
+            .unwrap()
+            .scalar_location(&parse_expression(expr).unwrap().expr)
+            .unwrap();
+        assert_eq!(location.address, address);
+        engine.process.regs.rip = 0x2000;
+        assert_eq!(location.read(&mut engine.process).unwrap(), value);
+        engine.process.regs.rip = 0x1004;
+    }
+    for expr in ["object", "text", "$rax"] {
+        assert_eq!(
+            engine
+                .inspect()
+                .unwrap()
+                .scalar_location(&parse_expression(expr).unwrap().expr),
+            Err(inspection::Error::NotScalarMemory)
         );
     }
 }

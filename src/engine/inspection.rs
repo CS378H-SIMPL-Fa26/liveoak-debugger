@@ -37,6 +37,8 @@ pub enum Error {
     ReferenceAssignment,
     #[error("expected an object reference")]
     NotReference,
+    #[error("watch requires integer or boolean memory")]
+    NotScalarMemory,
     #[error("expected an address")]
     NotAddress,
     #[error("address is out of range")]
@@ -55,6 +57,43 @@ type Result<T> = std::result::Result<T, Error>;
 struct Place {
     address: u64,
     ty: TypeId,
+}
+
+/// A resolved scalar home, independent of the currently selected frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct ScalarLocation {
+    pub address: u64,
+    pub kind: ScalarKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum ScalarKind {
+    Int,
+    Bool,
+}
+
+#[allow(dead_code)]
+impl ScalarLocation {
+    pub fn width(self) -> usize {
+        match self.kind {
+            ScalarKind::Int => 4,
+            ScalarKind::Bool => 1,
+        }
+    }
+
+    pub fn read(self, process: &mut impl Process) -> Result<Value> {
+        add(self.address, self.width() as u64)?;
+        let mut bytes = [0; 4];
+        process
+            .read_mem(self.address, &mut bytes[..self.width()])
+            .map_err(|_| Error::Memory(self.address))?;
+        Ok(match self.kind {
+            ScalarKind::Int => Value::Int(i64::from(i32::from_le_bytes(bytes))),
+            ScalarKind::Bool => Value::Bool(bytes[0] != 0),
+        })
+    }
 }
 
 pub(crate) struct Inspection<'a, P> {
@@ -110,6 +149,24 @@ impl<'a, P: Process> Inspection<'a, P> {
                 self.read_int(address)
             }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn scalar_location(&mut self, expr: &Expr) -> Result<ScalarLocation> {
+        let (address, kind) = match expr {
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(expr)?;
+                let kind = match self.ty(place)? {
+                    Type::Int => ScalarKind::Int,
+                    Type::Bool => ScalarKind::Bool,
+                    _ => return Err(Error::NotScalarMemory),
+                };
+                (place.address, kind)
+            }
+            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, ScalarKind::Int),
+            _ => return Err(Error::NotScalarMemory),
+        };
+        Ok(ScalarLocation { address, kind })
     }
 
     /// `x/1dw`: the int at the address that `expr`'s value is, as gdb takes
