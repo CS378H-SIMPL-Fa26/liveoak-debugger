@@ -28,9 +28,11 @@ struct Scripted {
     memory: HashMap<u64, u8>,
     debug_regs: [u64; 8],
     fail_debug_write: Option<usize>,
+    fail_debug_sequence: VecDeque<usize>,
     fail_read: Option<u64>,
     effects: VecDeque<StopEffects>,
     resumes: usize,
+    stack_at_wait: VecDeque<u64>,
     /// The addresses holding a trap at each `cont`.
     traps_at_cont: Vec<Vec<u64>>,
 }
@@ -83,6 +85,10 @@ impl Process for Scripted {
     }
 
     fn set_debug_reg(&mut self, index: usize, value: u64) -> process::Result<()> {
+        if self.fail_debug_sequence.front() == Some(&index) {
+            self.fail_debug_sequence.pop_front();
+            return Err(Errno::EIO);
+        }
         if self.fail_debug_write == Some(index) {
             return Err(Errno::EIO);
         }
@@ -105,6 +111,9 @@ impl Process for Scripted {
     fn wait(&mut self) -> process::Result<Stop> {
         let (stop, rip) = self.stops.pop_front().expect("resumed past the script");
         self.regs.rip = rip;
+        if let Some(rsp) = self.stack_at_wait.pop_front() {
+            self.regs.rsp = rsp;
+        }
         if let Some((status, writes)) = self.effects.pop_front() {
             self.debug_regs[6] = status;
             for (address, bytes) in writes {
@@ -860,44 +869,42 @@ fn scalar_locations_retain_addresses_and_types_across_frames() {
 }
 
 #[test]
-fn logical_watches_validate_alignment_capacity_and_keep_fixed_values() {
+fn prepared_watches_validate_alignment_and_install_selects_available_slots() {
     let mut engine = inspecting();
     let mut watches = watchpoints::Watchpoints::default();
-    for (id, expr) in ["count", "flag", "this.score", "*(int*)0x5110"]
-        .into_iter()
-        .enumerate()
-    {
-        let location = engine
-            .inspect()
-            .unwrap()
-            .scalar_location(&parse_expression(expr).unwrap().expr)
-            .unwrap();
-        let watch = watches
-            .prepare(&mut engine.process, id as u32 + 1, expr.into(), location)
-            .unwrap();
-        assert_eq!(watch.slot, id);
-        watches.records.push(watch);
-    }
     let location = inspection::ScalarLocation {
         address: 0x5110,
         kind: inspection::ScalarKind::Int,
     };
+    // Preparation reserves nothing; installation consults both DR7 and ownership.
+    let prepared =
+        watchpoints::Watchpoints::prepare(&mut engine.process, 1, "first".into(), location)
+            .unwrap();
+    engine.process.debug_regs[7] = 1; // another facility enabled slot zero
+    watches.install(&mut engine.process, prepared).unwrap();
+    assert_eq!(watches.records[0].slot, 1);
+    for id in 2..=3 {
+        let prepared =
+            watchpoints::Watchpoints::prepare(&mut engine.process, id, "watch".into(), location)
+                .unwrap();
+        watches.install(&mut engine.process, prepared).unwrap();
+    }
+    let prepared =
+        watchpoints::Watchpoints::prepare(&mut engine.process, 4, "full".into(), location).unwrap();
     assert!(matches!(
-        watches.prepare(&mut engine.process, 5, "fifth".into(), location),
+        watches.install(&mut engine.process, prepared),
         Err(watchpoints::Error::Capacity)
     ));
-    watches.records.remove(1);
-    assert_eq!(
-        watches
-            .prepare(&mut engine.process, 5, "reuse".into(), location)
-            .unwrap()
-            .slot,
-        1
-    );
+    watches.delete(&mut engine.process, 1, false).unwrap();
+    let prepared =
+        watchpoints::Watchpoints::prepare(&mut engine.process, 4, "reuse".into(), location)
+            .unwrap();
+    watches.install(&mut engine.process, prepared).unwrap();
+    assert_eq!(watches.records.last().unwrap().slot, 1);
     assert!(matches!(
-        watches.prepare(
+        watchpoints::Watchpoints::prepare(
             &mut engine.process,
-            6,
+            5,
             "bad".into(),
             inspection::ScalarLocation {
                 address: 0x5111,
@@ -1015,7 +1022,6 @@ fn repair_step_processes_watch_without_rewinding_or_running_again() {
         engine.execute(&Command::Continue).unwrap().as_slice(),
         [Event::WatchpointHit { n: 1, .. }]
     ));
-    assert!(engine.changes.is_empty());
     assert_eq!(engine.watches.records[0].value, Value::Int(6));
     assert_eq!(engine.process.regs.rip, 0x1005);
     assert_eq!(engine.process.resumes, 1);
@@ -1113,17 +1119,21 @@ fn next_reports_a_watch_inside_its_temporary_return_breakpoint_path() {
     set(&mut engine, "watch this.score").unwrap();
     // A five-byte call from 0x1004 pushes 0x1009, entering bump.
     engine.process.regs.rsp = 0x7008;
-    // Scripted keeps rsp fixed between stops, so begin just before the call
-    // using a direct run-to-return: the same path next uses after detecting it.
-    engine.process.regs.rip = 0x1010;
-    engine.process.stops.push_back((Stop::HardwareTrap, 0x1018));
     engine
         .process
-        .effects
-        .push_back((1, vec![(0x5110, 4_i32.to_le_bytes().to_vec())]));
-    let stop = engine.finish_call(0x1009, 0x7000).unwrap().unwrap();
+        .write_mem(0x7000, &0x1009_u64.to_le_bytes())
+        .unwrap();
+    engine.process.stack_at_wait.extend([0x7000, 0x7000]);
+    engine
+        .process
+        .stops
+        .extend([(Stop::SingleStep, 0x1010), (Stop::HardwareTrap, 0x1018)]);
+    engine.process.effects.extend([
+        (0, vec![]),
+        (1, vec![(0x5110, 4_i32.to_le_bytes().to_vec())]),
+    ]);
     assert_eq!(
-        engine.report(stop).unwrap(),
+        engine.execute(&Command::Next).unwrap(),
         vec![Event::WatchpointHit {
             n: 1,
             expr: "this.score".into(),
@@ -1135,4 +1145,108 @@ fn next_reports_a_watch_inside_its_temporary_return_breakpoint_path() {
     assert!(!engine.breakpoints.has_site(0x1009));
     assert!(engine.process.traps().is_empty());
     assert_eq!(engine.process.regs.rip, 0x1018);
+}
+
+#[test]
+fn source_steps_and_repair_preserve_unowned_hardware_causes() {
+    for command in [Command::Continue, Command::Step, Command::Next] {
+        let mut engine = inspecting();
+        set(&mut engine, "watch count").unwrap();
+        set(&mut engine, "break *0x1004").unwrap();
+        engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
+        engine.process.effects.push_back((3, vec![]));
+        assert_eq!(
+            engine.execute(&command).unwrap(),
+            vec![Event::Stopped(loc(3))]
+        );
+        assert_eq!(engine.process.resumes, 1);
+        assert_eq!(engine.process.debug_regs[6], 2);
+    }
+}
+
+#[test]
+fn command_rejections_and_address_install_failure_leave_no_logical_watch() {
+    let mut engine = inspecting();
+    for expr in ["object", "text", "$rax", "*(int*)0x5111", "*(int*)0"] {
+        assert!(set(&mut engine, &format!("watch {expr}")).is_err());
+        assert!(engine.watches.records.is_empty());
+        assert_eq!(engine.next_number, 1);
+    }
+    engine.process.fail_debug_write = Some(0);
+    assert!(set(&mut engine, "watch count").is_err());
+    assert!(engine.watches.records.is_empty());
+    assert_eq!(engine.process.debug_regs[7], 0);
+    assert_eq!(engine.next_number, 1);
+}
+
+#[test]
+fn unchanged_internal_hits_do_not_refresh_or_hide_the_next_change() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    set(&mut engine, "set var count = 9").unwrap();
+    engine
+        .process
+        .stops
+        .extend([(Stop::HardwareTrap, 0x1008), (Stop::HardwareTrap, 0x100c)]);
+    engine.process.effects.extend([
+        (1, vec![]),
+        (1, vec![(CFA - 32, 10_i32.to_le_bytes().to_vec())]),
+    ]);
+    assert_eq!(
+        engine.execute(&Command::Continue).unwrap(),
+        vec![Event::WatchpointHit {
+            n: 1,
+            expr: "count".into(),
+            loc: loc(3),
+            old: Value::Int(9),
+            new: Value::Int(10),
+        }]
+    );
+    assert_eq!(engine.process.resumes, 2);
+}
+
+#[test]
+fn booleans_compare_values_and_disabled_slots_are_not_consumed() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch flag").unwrap();
+    engine.process.write_mem(CFA - 33, &[2]).unwrap();
+    let (handled, changes) = engine.watches.hits(&mut engine.process, 1).unwrap();
+    assert_eq!(handled, 1);
+    assert!(changes.is_empty()); // nonzero remains true
+    engine.process.debug_regs[7] = 0;
+    let (handled, changes) = engine.watches.hits(&mut engine.process, 1).unwrap();
+    assert_eq!(handled, 0);
+    assert!(changes.is_empty());
+    assert_eq!(engine.process.debug_regs[6], 1);
+}
+
+#[test]
+fn rollback_failure_leaves_new_slot_disabled_and_existing_watch_intact() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    let control = engine.process.debug_regs[7];
+    engine.process.fail_debug_sequence.extend([7, 1]);
+    assert!(matches!(
+        set(&mut engine, "watch flag"),
+        Err(Error::Watch(watchpoints::Error::Rollback { .. }))
+    ));
+    assert_eq!(engine.process.debug_regs[7], control);
+    assert_eq!(engine.process.debug_regs[0], CFA - 32);
+    assert_eq!(engine.watches.records.len(), 1);
+    assert_eq!(engine.next_number, 2);
+    set(&mut engine, "watch flag").unwrap();
+    assert_eq!(engine.watches.records[1].number, 2);
+}
+
+#[test]
+fn refresh_is_atomic_across_all_active_baselines() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    set(&mut engine, "watch flag").unwrap();
+    set(&mut engine, "set var count = 12").unwrap();
+    engine.process.fail_read = Some(CFA - 33);
+    assert!(engine.execute(&Command::Continue).is_err());
+    assert_eq!(engine.watches.records[0].value, Value::Int(5));
+    assert_eq!(engine.watches.records[1].value, Value::Bool(true));
+    assert_eq!(engine.process.resumes, 0);
 }

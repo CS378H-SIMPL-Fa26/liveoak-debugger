@@ -1,0 +1,28 @@
+Breakpoint 1 at watchpoints.lo:21 (main)
+Hit breakpoint 1: watchpoints.lo:21
+Hardware watchpoint 2: c.n
+Hardware watchpoint 3: *(int*)((char*)c + 16)
+Hardware watchpoint 4: flag
+Hardware watchpoint 5: count
+Hit watchpoint 2: c.n at watchpoints.lo:8
+Old value = 0
+New value = 1
+Hit watchpoint 3: *(int*)((char*)c + 16) at watchpoints.lo:8
+Old value = 0
+New value = 1
+Hit watchpoint 5: count at watchpoints.lo:21
+Old value = 9
+New value = 1
+Hit watchpoint 2: c.n at watchpoints.lo:8
+Old value = 1
+New value = 2
+Hit watchpoint 3: *(int*)((char*)c + 16) at watchpoints.lo:8
+Old value = 1
+New value = 2
+Hit watchpoint 5: count at watchpoints.lo:23
+Old value = 1
+New value = 2
+Hit watchpoint 4: flag at watchpoints.lo:24
+Old value = false
+New value = true
+Debuggee exited with code 2

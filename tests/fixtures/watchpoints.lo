@@ -1,0 +1,27 @@
+class Counter(int n; bool ready;) [
+  Counter() {
+    n = 0;
+    ready = false;
+  }
+] {
+  int bump(int value) {
+    n = value;
+    ready = true;
+    return n;
+  }
+}
+class Main() {
+  int main() {
+    Counter c;
+    int count;
+    bool flag;
+    c = new Counter();
+    count = 0;
+    flag = false;
+    count = c.bump(1);
+    count = c.bump(1);
+    count = c.bump(2);
+    flag = true;
+    return count;
+  }
+}

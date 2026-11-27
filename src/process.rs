@@ -16,8 +16,8 @@ pub use nix::Result;
 /// Why the debuggee stopped running after a resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// Stopped by `SIGTRAP`: a breakpoint, a single step, or a watchpoint.
-    /// The engine tells these apart from `rip` and `dr6`.
+    /// Unclassified trap for scripted/legacy processes. Live Linux backends
+    /// return the specific causes below; this variant permits int3 RIP repair.
     Trapped,
     /// Linux TRAP_BRKPT or SI_KERNEL (the x86 int3 trap).
     SoftwareBreakpoint,
@@ -87,10 +87,10 @@ pub trait Process {
 
     fn set_regs(&mut self, regs: &Regs) -> Result<()>;
 
-    /// Reads debug register `dr<index>` (0–7).
+    /// Reads debug register `dr<index>` (0–3, 6, or 7; 4/5 are reserved).
     fn debug_reg(&mut self, index: usize) -> Result<u64>;
 
-    /// Writes debug register `dr<index>` (0–7).
+    /// Writes debug register `dr<index>` (0–3, 6, or 7; 4/5 are reserved).
     fn set_debug_reg(&mut self, index: usize, value: u64) -> Result<()>;
 
     /// Resumes until the next stop.

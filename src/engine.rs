@@ -83,6 +83,33 @@ impl Origin {
     }
 }
 
+/// The complete outcome of one resume, carried through internal execution loops.
+struct AdvanceResult {
+    stop: Stop,
+    changes: Vec<watchpoints::Change>,
+    unchanged_watch: bool,
+    other_hardware_cause: bool,
+}
+
+impl AdvanceResult {
+    fn new(stop: Stop) -> Self {
+        Self {
+            stop,
+            changes: Vec::new(),
+            unchanged_watch: false,
+            other_hardware_cause: false,
+        }
+    }
+
+    /// Whether an internal step or run-to-return must yield to the user.
+    fn interrupts(&self) -> bool {
+        !self.stop.is_trap()
+            || matches!(self.stop, Stop::OtherTrap(_))
+            || self.other_hardware_cause
+            || !self.changes.is_empty()
+    }
+}
+
 /// Executes commands against one debuggee.
 pub struct Engine<P: Process> {
     process: P,
@@ -90,8 +117,6 @@ pub struct Engine<P: Process> {
     state: State,
     breakpoints: Breakpoints,
     watches: watchpoints::Watchpoints,
-    changes: Vec<watchpoints::Change>,
-    unchanged_watch: bool,
     /// The number the next breakpoint or watchpoint gets.
     next_number: u32,
 }
@@ -106,8 +131,6 @@ impl<P: Process> Engine<P> {
             state: State::Loaded,
             breakpoints: Breakpoints::default(),
             watches: watchpoints::Watchpoints::default(),
-            changes: Vec::new(),
-            unchanged_watch: false,
             next_number: 1,
         }
     }
@@ -128,7 +151,6 @@ impl<P: Process> Engine<P> {
                 self.require_running()?;
             }
             self.watches.refresh(&mut self.process)?;
-            self.changes.clear();
         }
         match command {
             Command::StepInstruction => self.step_instruction(),
@@ -158,7 +180,7 @@ impl<P: Process> Engine<P> {
             Command::Watch(expression) => {
                 let location = self.inspect()?.scalar_location(&expression.expr)?;
                 let number = self.next_number;
-                let watch = self.watches.prepare(
+                let watch = watchpoints::Watchpoints::prepare(
                     &mut self.process,
                     number,
                     expression.text.clone(),
@@ -241,34 +263,36 @@ impl<P: Process> Engine<P> {
     /// Lets the debuggee run until its next stop.
     fn resume(&mut self) -> Result<Vec<Event>> {
         self.state = State::Running;
-        let stop = self.cont()?;
-        self.report(stop)
+        let outcome = self.cont()?;
+        self.report(outcome)
     }
 
     /// Runs the debuggee to its next stop with every breakpoint's trap
     /// planted.
-    fn cont(&mut self) -> Result<Stop> {
+    fn cont(&mut self) -> Result<AdvanceResult> {
         loop {
             if self.breakpoints.has_site(self.process.regs()?.rip) {
-                let stop = self.advance(true)?;
-                if !stop.is_trap()
-                    || matches!(stop, Stop::OtherTrap(_))
-                    || !self.changes.is_empty()
-                    || self.breakpoints.has_site(self.process.regs()?.rip)
-                {
-                    return Ok(stop);
+                let outcome = self.advance(true)?;
+                if outcome.interrupts() || self.breakpoints.has_site(self.process.regs()?.rip) {
+                    return Ok(outcome);
                 }
             }
             self.breakpoints.plant(&mut self.process)?;
             let result = self.advance(false);
             // Restore software traps even if reading a hardware hit fails.
-            if matches!(result, Ok(Stop::Exited(_) | Stop::Killed(_))) {
+            if matches!(
+                &result,
+                Ok(AdvanceResult {
+                    stop: Stop::Exited(_) | Stop::Killed(_),
+                    ..
+                })
+            ) {
                 self.breakpoints.forget_planted();
             } else {
                 self.breakpoints.unplant(&mut self.process)?;
             }
-            let stop = result?;
-            if matches!(stop, Stop::Trapped | Stop::SoftwareBreakpoint) {
+            let outcome = result?;
+            if matches!(outcome.stop, Stop::Trapped | Stop::SoftwareBreakpoint) {
                 let mut regs = self.process.regs()?;
                 let trap = arch::trap_address(regs.rip);
                 if self.breakpoints.has_site(trap) {
@@ -276,15 +300,14 @@ impl<P: Process> Engine<P> {
                     self.process.set_regs(&regs)?;
                 }
             }
-            if !self.unchanged_watch || self.breakpoints.has_site(self.process.regs()?.rip) {
-                return Ok(stop);
+            if !outcome.unchanged_watch || self.breakpoints.has_site(self.process.regs()?.rip) {
+                return Ok(outcome);
             }
         }
     }
 
     /// All resumes process hardware status before any internal loop can run again.
-    fn advance(&mut self, single_step: bool) -> Result<Stop> {
-        self.unchanged_watch = false;
+    fn advance(&mut self, single_step: bool) -> Result<AdvanceResult> {
         if self.watches.owned_mask() != 0 {
             let status = self.process.debug_reg(6)?;
             // BS is sticky too; consume the prior step's status before resuming.
@@ -296,18 +319,21 @@ impl<P: Process> Engine<P> {
             self.process.cont()?;
         }
         let stop = self.process.wait()?;
+        let mut result = AdvanceResult::new(stop);
         if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && self.watches.owned_mask() != 0 {
             let status = self.process.debug_reg(6)?;
             let (handled, changes) = self.watches.hits(&mut self.process, status)?;
             // Suppress only a pure, owned, unchanged hardware write. Preserve BS,
             // unowned slot hits, and BD/BT, as well as the requested step completion.
-            self.unchanged_watch = stop == Stop::HardwareTrap
+            result.unchanged_watch = stop == Stop::HardwareTrap
                 && handled != 0
                 && status & (0xf | (7 << 13)) & !handled == 0
                 && changes.is_empty();
-            self.changes.extend(changes);
+            result.other_hardware_cause = (stop == Stop::HardwareTrap && handled == 0)
+                || status & (0xf | (1 << 13) | (1 << 15)) & !handled != 0;
+            result.changes = changes;
         }
-        Ok(stop)
+        Ok(result)
     }
 
     /// Reads the stopped debuggee's variables and memory.
@@ -335,8 +361,8 @@ impl<P: Process> Engine<P> {
 
     fn step_instruction(&mut self) -> Result<Vec<Event>> {
         self.require_running()?;
-        let stop = self.advance(true)?;
-        self.report(stop)
+        let outcome = self.advance(true)?;
+        self.report(outcome)
     }
 
     fn step_source(&mut self, kind: StepKind) -> Result<Vec<Event>> {
@@ -348,24 +374,24 @@ impl<P: Process> Engine<P> {
         };
         let mut previous = start;
         loop {
-            let stop = self.advance(true)?;
-            if !stop.is_trap() || matches!(stop, Stop::OtherTrap(_)) || !self.changes.is_empty() {
-                return self.report(stop);
+            let outcome = self.advance(true)?;
+            if outcome.interrupts() {
+                return self.report(outcome);
             }
             let mut current = self.process.regs()?;
             // As in gdb, a step that reaches a breakpoint stops there.
             if self.breakpoints.user_at(current.rip).is_some() {
-                return self.report(stop);
+                return self.report(outcome);
             }
             if let Some(ret) = self.entered_call(&previous, &current)?
                 && self.finishes(kind, &origin, current.rip)
             {
-                if let Some(stop) = self.finish_call(ret, current.rsp)? {
-                    return self.report(stop);
+                if let Some(outcome) = self.finish_call(ret, current.rsp)? {
+                    return self.report(outcome);
                 }
                 current = self.process.regs()?;
                 if self.breakpoints.user_at(current.rip).is_some() {
-                    return self.report(Stop::Trapped);
+                    return self.report(AdvanceResult::new(Stop::Trapped));
                 }
             }
             if let Some(here) = self.debug.lines.statement_at(current.rip)
@@ -408,18 +434,18 @@ impl<P: Process> Engine<P> {
 
     /// Runs a call that a step has just entered, with its stack pointer at
     /// `entry_rsp`, until it returns to `ret`.
-    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+    fn finish_call(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<AdvanceResult>> {
         self.breakpoints.add_internal(ret);
-        let stop = self.run_to_return(ret, entry_rsp);
+        let outcome = self.run_to_return(ret, entry_rsp);
         self.breakpoints.clear_internal();
-        stop
+        outcome
     }
 
-    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<Stop>> {
+    fn run_to_return(&mut self, ret: u64, entry_rsp: u64) -> Result<Option<AdvanceResult>> {
         loop {
-            let stop = self.cont()?;
-            if !stop.is_trap() || matches!(stop, Stop::OtherTrap(_)) || !self.changes.is_empty() {
-                return Ok(Some(stop));
+            let outcome = self.cont()?;
+            if outcome.interrupts() {
+                return Ok(Some(outcome));
             }
             let regs = self.process.regs()?;
             // A recursive call returns to the same address while its caller's
@@ -428,14 +454,14 @@ impl<P: Process> Engine<P> {
                 return Ok(None);
             }
             if self.breakpoints.user_at(regs.rip).is_some() {
-                return Ok(Some(stop));
+                return Ok(Some(outcome));
             }
         }
     }
 
     /// The transcript event for where the debuggee stopped.
-    fn report(&mut self, stop: Stop) -> Result<Vec<Event>> {
-        if !self.changes.is_empty() {
+    fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
+        if !result.changes.is_empty() {
             // Data traps follow the store: RIP - 1 locates its source, but the
             // actual resume PC must remain untouched.
             let site = self.process.regs()?.rip.saturating_sub(1);
@@ -444,9 +470,9 @@ impl<P: Process> Engine<P> {
                 .lines
                 .line_of(site)
                 .ok_or(Error::NoLineInfo(site))?;
-            return Ok(self
+            return Ok(result
                 .changes
-                .drain(..)
+                .into_iter()
                 .map(|change| Event::WatchpointHit {
                     n: change.number,
                     expr: change.expression,
@@ -456,7 +482,7 @@ impl<P: Process> Engine<P> {
                 })
                 .collect());
         }
-        Ok(vec![match stop {
+        Ok(vec![match result.stop {
             // A step or a trap; either way, a user breakpoint here is hit.
             Stop::Trapped | Stop::SoftwareBreakpoint | Stop::SingleStep | Stop::HardwareTrap => {
                 let pc = self.process.regs()?.rip;

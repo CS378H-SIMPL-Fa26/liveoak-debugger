@@ -47,6 +47,8 @@ impl PtraceProcess {
         if !process.wait()?.is_trap() {
             return Err(io::Error::other("the debuggee did not stop at exec"));
         }
+        // The synthetic exec trap is consumed, even on kernels reporting SI_USER.
+        process.pending = None;
         // Never leave a debuggee running if the debugger dies.
         ptrace::setoptions(pid, ptrace::Options::PTRACE_O_EXITKILL)?;
         Ok(process)
@@ -194,7 +196,12 @@ impl Process for PtraceProcess {
                         nix::libc::TRAP_BRKPT | nix::libc::SI_KERNEL => Stop::SoftwareBreakpoint,
                         nix::libc::TRAP_TRACE => Stop::SingleStep,
                         nix::libc::TRAP_HWBKPT => Stop::HardwareTrap,
-                        code => Stop::OtherTrap(code),
+                        code => {
+                            if code <= 0 {
+                                self.pending = Some(Signal::SIGTRAP);
+                            }
+                            Stop::OtherTrap(code)
+                        }
                     });
                 }
                 Ok(WaitStatus::Stopped(_, signal)) => {

@@ -24,6 +24,15 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Validated scalar data that does not yet own hardware coverage.
+#[derive(Debug)]
+pub(super) struct PreparedWatch {
+    number: u32,
+    expression: String,
+    location: ScalarLocation,
+    value: Value,
+}
+
 #[derive(Debug)]
 pub(super) struct Watch {
     pub number: u32,
@@ -42,52 +51,59 @@ pub(super) struct Watchpoints {
 impl Watchpoints {
     /// Prepare without publishing a logical watch. Installation must succeed first.
     pub fn prepare(
-        &self,
         process: &mut impl Process,
         number: u32,
         expression: String,
         location: ScalarLocation,
-    ) -> Result<Watch> {
+    ) -> Result<PreparedWatch> {
         if !location.address.is_multiple_of(location.width() as u64) {
             return Err(Error::Alignment(location.width()));
         }
-        let slot = (0..4)
-            .find(|slot| !self.records.iter().any(|w| w.slot == *slot))
-            .ok_or(Error::Capacity)?;
         let value = location.read(process)?;
-        Ok(Watch {
+        Ok(PreparedWatch {
             number,
             expression,
             location,
             value,
-            slot,
         })
     }
 }
 
 impl Watchpoints {
-    pub fn install(&mut self, process: &mut impl Process, mut watch: Watch) -> Result<()> {
+    pub fn install(&mut self, process: &mut impl Process, watch: PreparedWatch) -> Result<()> {
         let control = process.debug_reg(7)?;
         // Do not overwrite slots owned by another debug facility.
-        watch.slot = (0..4)
+        let slot = (0..4)
             .find(|&slot| {
                 control & (3 << (2 * slot)) == 0 && !self.records.iter().any(|w| w.slot == slot)
             })
             .ok_or(Error::Capacity)?;
-        let old_address = process.debug_reg(watch.slot)?;
-        let configured = configure(control, watch.slot, watch.location.width())?;
+        let old_address = process.debug_reg(slot)?;
+        let configured = configure(control, slot, watch.location.width())?;
         // Clear stale status before enabling the new slot.
         let status = process.debug_reg(6)?;
-        process.set_debug_reg(6, status & !(1 << watch.slot))?;
-        process.set_debug_reg(watch.slot, watch.location.address)?;
+        process.set_debug_reg(6, status & !(1 << slot))?;
+        process.set_debug_reg(slot, watch.location.address)?;
         if let Err(install) = process.set_debug_reg(7, configured) {
             // POKEUSER validates before committing DR7. The slot stays disabled.
-            if let Err(rollback) = process.set_debug_reg(watch.slot, old_address) {
+            if let Err(rollback) = process.set_debug_reg(slot, old_address) {
                 return Err(Error::Rollback { install, rollback });
             }
             return Err(install.into());
         }
-        self.records.push(watch);
+        let PreparedWatch {
+            number,
+            expression,
+            location,
+            value,
+        } = watch;
+        self.records.push(Watch {
+            number,
+            expression,
+            location,
+            value,
+            slot,
+        });
         Ok(())
     }
 
