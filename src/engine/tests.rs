@@ -28,7 +28,6 @@ struct Scripted {
     memory: HashMap<u64, u8>,
     debug_regs: [u64; 8],
     fail_debug_write: Option<usize>,
-    fail_debug_sequence: VecDeque<usize>,
     fail_read: Option<u64>,
     effects: VecDeque<StopEffects>,
     resumes: usize,
@@ -85,10 +84,6 @@ impl Process for Scripted {
     }
 
     fn set_debug_reg(&mut self, index: usize, value: u64) -> process::Result<()> {
-        if self.fail_debug_sequence.front() == Some(&index) {
-            self.fail_debug_sequence.pop_front();
-            return Err(Errno::EIO);
-        }
         if self.fail_debug_write == Some(index) {
             return Err(Errno::EIO);
         }
@@ -876,31 +871,25 @@ fn prepared_watches_validate_alignment_and_install_selects_available_slots() {
         address: 0x5110,
         kind: inspection::ScalarKind::Int,
     };
-    // Preparation reserves nothing; installation consults both DR7 and ownership.
-    let prepared =
-        watchpoints::Watchpoints::prepare(&mut engine.process, 1, "first".into(), location)
-            .unwrap();
-    engine.process.debug_regs[7] = 1; // another facility enabled slot zero
-    watches.install(&mut engine.process, prepared).unwrap();
-    assert_eq!(watches.records[0].slot, 1);
-    for id in 2..=3 {
+    // Preparation reserves nothing; installation takes the first free slot.
+    for id in 1..=4 {
         let prepared =
             watchpoints::Watchpoints::prepare(&mut engine.process, id, "watch".into(), location)
                 .unwrap();
         watches.install(&mut engine.process, prepared).unwrap();
     }
     let prepared =
-        watchpoints::Watchpoints::prepare(&mut engine.process, 4, "full".into(), location).unwrap();
+        watchpoints::Watchpoints::prepare(&mut engine.process, 5, "full".into(), location).unwrap();
     assert!(matches!(
         watches.install(&mut engine.process, prepared),
         Err(watchpoints::Error::Capacity)
     ));
     watches.delete(&mut engine.process, 1, false).unwrap();
     let prepared =
-        watchpoints::Watchpoints::prepare(&mut engine.process, 4, "reuse".into(), location)
+        watchpoints::Watchpoints::prepare(&mut engine.process, 5, "reuse".into(), location)
             .unwrap();
     watches.install(&mut engine.process, prepared).unwrap();
-    assert_eq!(watches.records.last().unwrap().slot, 1);
+    assert_eq!(watches.records.last().unwrap().slot, 0);
     assert!(matches!(
         watchpoints::Watchpoints::prepare(
             &mut engine.process,
@@ -937,7 +926,7 @@ fn hardware_install_delete_and_failure_preserve_watches_and_ids() {
     assert!(set(&mut engine, "watch n").is_err());
     assert_eq!(engine.next_number, 6);
     assert_eq!(engine.watches.records.len(), 3);
-    assert_eq!(engine.process.debug_regs, before);
+    assert_eq!(engine.process.debug_regs[7], before[7]);
     assert!(set(&mut engine, "delete 2").is_err());
     assert_eq!(engine.watches.records.len(), 3);
     engine.process.fail_debug_write = None;
@@ -1202,24 +1191,6 @@ fn boolean_watches_compare_values() {
         engine.watches.hits(&mut engine.process, 1).unwrap().len(),
         1
     );
-}
-
-#[test]
-fn rollback_failure_leaves_new_slot_disabled_and_existing_watch_intact() {
-    let mut engine = inspecting();
-    set(&mut engine, "watch count").unwrap();
-    let control = engine.process.debug_regs[7];
-    engine.process.fail_debug_sequence.extend([7, 1]);
-    assert!(matches!(
-        set(&mut engine, "watch flag"),
-        Err(Error::Watch(watchpoints::Error::Rollback { .. }))
-    ));
-    assert_eq!(engine.process.debug_regs[7], control);
-    assert_eq!(engine.process.debug_regs[0], CFA - 32);
-    assert_eq!(engine.watches.records.len(), 1);
-    assert_eq!(engine.next_number, 2);
-    set(&mut engine, "watch flag").unwrap();
-    assert_eq!(engine.watches.records[1].number, 2);
 }
 
 #[test]

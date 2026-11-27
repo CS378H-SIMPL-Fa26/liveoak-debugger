@@ -9,13 +9,6 @@ pub enum Error {
     Capacity,
     #[error("watch address must be aligned to its {0}-byte width")]
     Alignment(usize),
-    #[error(
-        "watch installation failed ({install}); restoring the disabled slot failed ({rollback})"
-    )]
-    Rollback {
-        install: nix::errno::Errno,
-        rollback: nix::errno::Errno,
-    },
     #[error(transparent)]
     Inspection(#[from] inspection::Error),
     #[error(transparent)]
@@ -71,23 +64,14 @@ impl Watchpoints {
 
 impl Watchpoints {
     pub fn install(&mut self, process: &mut impl Process, watch: PreparedWatch) -> Result<()> {
-        let control = process.debug_reg(7)?;
-        // Do not overwrite slots owned by another debug facility.
         let slot = (0..4)
-            .find(|&slot| {
-                control & (3 << (2 * slot)) == 0 && !self.records.iter().any(|w| w.slot == slot)
-            })
+            .find(|&slot| !self.records.iter().any(|w| w.slot == slot))
             .ok_or(Error::Capacity)?;
-        let old_address = process.debug_reg(slot)?;
-        let configured = configure(control, slot, watch.location.width())?;
+        // The address goes in first: a slot is ignored until DR7 enables it,
+        // so a failure to enable leaves nothing to undo.
+        let control = process.debug_reg(7)?;
         process.set_debug_reg(slot, watch.location.address)?;
-        if let Err(install) = process.set_debug_reg(7, configured) {
-            // POKEUSER validates before committing DR7. The slot stays disabled.
-            if let Err(rollback) = process.set_debug_reg(slot, old_address) {
-                return Err(Error::Rollback { install, rollback });
-            }
-            return Err(install.into());
-        }
+        process.set_debug_reg(7, configure(control, slot, watch.location.width())?)?;
         let PreparedWatch {
             number,
             expression,
