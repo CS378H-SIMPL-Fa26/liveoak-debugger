@@ -35,20 +35,11 @@ pub(crate) fn dwarf_register(regs: &Regs, register: gimli::Register) -> Option<u
 }
 
 pub(crate) fn named_register(regs: &Regs, name: &str) -> Option<u64> {
-    const NAMES: [&str; 17] = [
-        "rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12",
-        "r13", "r14", "r15", "rip",
-    ];
-    if matches!(name, "eflags" | "rflags") {
-        return Some(regs.eflags);
-    }
-    NAMES
-        .iter()
-        .zip(dwarf_registers(regs))
-        .find_map(|(key, value)| (*key == name).then_some(value))
+    let mut regs = *regs;
+    named_register_mut(&mut regs, name).copied()
 }
 
-/// The writable counterpart of `named_register`; aliases name the same slot.
+/// The register a `$name` names; `eflags` and `rflags` are the same one.
 pub(crate) fn named_register_mut<'a>(regs: &'a mut Regs, name: &str) -> Option<&'a mut u64> {
     Some(match name {
         "rax" => &mut regs.rax,
