@@ -131,16 +131,16 @@ impl<P: Process> Engine<P> {
             self.changes.clear();
         }
         match command {
-            Command::StepInstruction => Ok(vec![self.step_instruction()?]),
-            Command::Step => Ok(vec![self.step_source(StepKind::Into)?]),
-            Command::Next => Ok(vec![self.step_source(StepKind::Over)?]),
+            Command::StepInstruction => self.step_instruction(),
+            Command::Step => self.step_source(StepKind::Into),
+            Command::Next => self.step_source(StepKind::Over),
             Command::Run => {
                 self.require_loaded()?;
-                Ok(vec![self.resume()?])
+                self.resume()
             }
             Command::Continue => {
                 self.require_running()?;
-                Ok(vec![self.resume()?])
+                self.resume()
             }
             Command::Break(location) => Ok(vec![self.set_breakpoint(location)?]),
             Command::Delete(number) => {
@@ -239,7 +239,7 @@ impl<P: Process> Engine<P> {
     }
 
     /// Lets the debuggee run until its next stop.
-    fn resume(&mut self) -> Result<Event> {
+    fn resume(&mut self) -> Result<Vec<Event>> {
         self.state = State::Running;
         let stop = self.cont()?;
         self.report(stop)
@@ -333,13 +333,13 @@ impl<P: Process> Engine<P> {
         }
     }
 
-    fn step_instruction(&mut self) -> Result<Event> {
+    fn step_instruction(&mut self) -> Result<Vec<Event>> {
         self.require_running()?;
         let stop = self.advance(true)?;
         self.report(stop)
     }
 
-    fn step_source(&mut self, kind: StepKind) -> Result<Event> {
+    fn step_source(&mut self, kind: StepKind) -> Result<Vec<Event>> {
         self.require_running()?;
         let start = self.process.regs()?;
         let origin = Origin {
@@ -371,7 +371,7 @@ impl<P: Process> Engine<P> {
             if let Some(here) = self.debug.lines.statement_at(current.rip)
                 && origin.stops_at(kind, &here, current.rbp)
             {
-                return Ok(Event::Stopped(here));
+                return Ok(vec![Event::Stopped(here)]);
             }
             previous = current;
         }
@@ -434,8 +434,29 @@ impl<P: Process> Engine<P> {
     }
 
     /// The transcript event for where the debuggee stopped.
-    fn report(&mut self, stop: Stop) -> Result<Event> {
-        Ok(match stop {
+    fn report(&mut self, stop: Stop) -> Result<Vec<Event>> {
+        if !self.changes.is_empty() {
+            // Data traps follow the store: RIP - 1 locates its source, but the
+            // actual resume PC must remain untouched.
+            let site = self.process.regs()?.rip.saturating_sub(1);
+            let loc = self
+                .debug
+                .lines
+                .line_of(site)
+                .ok_or(Error::NoLineInfo(site))?;
+            return Ok(self
+                .changes
+                .drain(..)
+                .map(|change| Event::WatchpointHit {
+                    n: change.number,
+                    expr: change.expression,
+                    loc: loc.clone(),
+                    old: change.old,
+                    new: change.new,
+                })
+                .collect());
+        }
+        Ok(vec![match stop {
             // A step or a trap; either way, a user breakpoint here is hit.
             Stop::Trapped | Stop::SoftwareBreakpoint | Stop::SingleStep | Stop::HardwareTrap => {
                 let pc = self.process.regs()?.rip;
@@ -455,7 +476,7 @@ impl<P: Process> Engine<P> {
                 self.state = State::Exited;
                 Event::Killed(signal)
             }
-        })
+        }])
     }
 }
 

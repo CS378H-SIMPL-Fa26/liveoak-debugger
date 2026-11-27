@@ -133,7 +133,6 @@ fn configure(
 }
 
 /// A typed change, captured before clearing status or resuming again.
-#[allow(dead_code)]
 pub(super) struct Change {
     pub number: u32,
     pub expression: String,

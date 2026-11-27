@@ -1011,8 +1011,11 @@ fn repair_step_processes_watch_without_rewinding_or_running_again() {
         .process
         .effects
         .push_back((1, vec![(CFA - 32, 6_i32.to_le_bytes().to_vec())]));
-    engine.execute(&Command::Continue).unwrap();
-    assert_eq!(engine.changes.len(), 1);
+    assert!(matches!(
+        engine.execute(&Command::Continue).unwrap().as_slice(),
+        [Event::WatchpointHit { n: 1, .. }]
+    ));
+    assert!(engine.changes.is_empty());
     assert_eq!(engine.watches.records[0].value, Value::Int(6));
     assert_eq!(engine.process.regs.rip, 0x1005);
     assert_eq!(engine.process.resumes, 1);
@@ -1034,4 +1037,102 @@ fn concurrent_step_status_and_unknown_traps_are_not_swallowed() {
         assert!(!engine.execute(&Command::Continue).unwrap().is_empty());
         assert_eq!(engine.process.resumes, 1);
     }
+}
+
+#[test]
+fn simultaneous_changes_report_in_id_order_after_slot_reuse_at_the_write_site() {
+    let mut engine = inspecting();
+    transcript(
+        &mut engine,
+        "watch count\nwatch this.score\ndelete 1\nwatch *(int*)0x5110\n",
+    );
+    engine.process.regs.rip = 0x1000;
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1004));
+    engine
+        .process
+        .effects
+        .push_back((3, vec![(0x5110, 8_i32.to_le_bytes().to_vec())]));
+    assert_eq!(
+        transcript(&mut engine, "continue\n"),
+        concat!(
+            "Hit watchpoint 2: this.score at a.lo:2\nOld value = -7\nNew value = 8\n",
+            "Hit watchpoint 3: *(int*)0x5110 at a.lo:2\nOld value = -7\nNew value = 8\n"
+        )
+    );
+    assert_eq!(engine.process.regs.rip, 0x1004);
+    assert_eq!(engine.process.debug_regs[6] & 3, 0);
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
+    engine
+        .process
+        .effects
+        .push_back((3, vec![(0x5110, 9_i32.to_le_bytes().to_vec())]));
+    let events = engine.execute(&Command::Continue).unwrap();
+    assert!(matches!(
+        &events[0],
+        Event::WatchpointHit {
+            old: Value::Int(8),
+            new: Value::Int(9),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn changed_watches_interrupt_all_steps_and_use_debugger_edits_as_baseline() {
+    for command in [
+        Command::Continue,
+        Command::StepInstruction,
+        Command::Step,
+        Command::Next,
+    ] {
+        let mut engine = inspecting();
+        set(&mut engine, "watch flag").unwrap();
+        set(&mut engine, "set var flag = false").unwrap();
+        engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
+        engine
+            .process
+            .effects
+            .push_back((1, vec![(CFA - 33, vec![1])]));
+        assert_eq!(
+            engine.execute(&command).unwrap(),
+            vec![Event::WatchpointHit {
+                n: 1,
+                expr: "flag".into(),
+                loc: loc(3),
+                old: Value::Bool(false),
+                new: Value::Bool(true),
+            }]
+        );
+        assert_eq!(engine.process.resumes, 1);
+    }
+}
+
+#[test]
+fn next_reports_a_watch_inside_its_temporary_return_breakpoint_path() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch this.score").unwrap();
+    // A five-byte call from 0x1004 pushes 0x1009, entering bump.
+    engine.process.regs.rsp = 0x7008;
+    // Scripted keeps rsp fixed between stops, so begin just before the call
+    // using a direct run-to-return: the same path next uses after detecting it.
+    engine.process.regs.rip = 0x1010;
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1018));
+    engine
+        .process
+        .effects
+        .push_back((1, vec![(0x5110, 4_i32.to_le_bytes().to_vec())]));
+    let stop = engine.finish_call(0x1009, 0x7000).unwrap().unwrap();
+    assert_eq!(
+        engine.report(stop).unwrap(),
+        vec![Event::WatchpointHit {
+            n: 1,
+            expr: "this.score".into(),
+            loc: loc(6),
+            old: Value::Int(-7),
+            new: Value::Int(4),
+        }]
+    );
+    assert!(!engine.breakpoints.has_site(0x1009));
+    assert!(engine.process.traps().is_empty());
+    assert_eq!(engine.process.regs.rip, 0x1018);
 }
