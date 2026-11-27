@@ -35,8 +35,6 @@ pub enum Error {
     NotAssignable,
     #[error("assignment requires an integer or boolean literal")]
     InvalidAssignmentValue,
-    #[error("integer is outside the signed 32-bit range")]
-    IntegerOutOfRange,
     #[error("reference assignment is not supported")]
     ReferenceAssignment,
     #[error("expected an object reference")]
@@ -149,10 +147,8 @@ impl<'a, P: Process> Inspection<'a, P> {
             _ => return Err(Error::NotAssignable),
         };
         match ty {
-            Type::Int => {
-                let value = i32::try_from(value).map_err(|_| Error::IntegerOutOfRange)?;
-                self.write_mem(address, &value.to_le_bytes())
-            }
+            // Like gdb, an int destination keeps the literal's low 32 bits.
+            Type::Int => self.write_mem(address, &(value as i32).to_le_bytes()),
             Type::Bool => self.write_mem(address, &[u8::from(value != 0)]),
             Type::Reference => Err(Error::ReferenceAssignment),
             Type::Class { .. } => Err(Error::UnsupportedType),

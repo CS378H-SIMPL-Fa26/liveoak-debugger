@@ -615,6 +615,24 @@ fn assignments_write_only_the_destination_bytes_and_produce_no_output() {
             i32::MIN.to_le_bytes().to_vec(),
         ),
         ("n", "2147483647", CFA - 28, i32::MAX.to_le_bytes().to_vec()),
+        (
+            "count",
+            "2147483648",
+            CFA - 32,
+            i32::MIN.to_le_bytes().to_vec(),
+        ),
+        (
+            "n",
+            "-2147483649",
+            CFA - 28,
+            i32::MAX.to_le_bytes().to_vec(),
+        ),
+        (
+            "*(int*)0x5506",
+            "0x100000005",
+            0x5506,
+            5_i32.to_le_bytes().to_vec(),
+        ),
         ("flag", "false", CFA - 33, vec![0]),
         ("flag", "-12", CFA - 33, vec![1]),
         ("this.ready", "true", 0x5120, vec![1]),
@@ -717,9 +735,6 @@ fn assignment_updates_each_register_without_changing_other_state() {
 fn invalid_assignments_leave_memory_and_registers_unchanged() {
     use inspection::Error as I;
     for (command, expected) in [
-        ("set var count = 2147483648", I::IntegerOutOfRange),
-        ("set var count = -2147483649", I::IntegerOutOfRange),
-        ("set var *(int*)0x5500 = 2147483648", I::IntegerOutOfRange),
         ("set var object = 0", I::ReferenceAssignment),
         ("set var missing = 1", I::UnknownVariable("missing".into())),
         ("set var $eax = 1", I::UnknownRegister("eax".into())),
