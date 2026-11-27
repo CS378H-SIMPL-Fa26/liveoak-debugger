@@ -839,3 +839,52 @@ fn scalar_locations_retain_addresses_and_types_across_frames() {
         );
     }
 }
+
+#[test]
+fn logical_watches_validate_alignment_capacity_and_keep_fixed_values() {
+    let mut engine = inspecting();
+    let mut watches = watchpoints::Watchpoints::default();
+    for (id, expr) in ["count", "flag", "this.score", "*(int*)0x5110"]
+        .into_iter()
+        .enumerate()
+    {
+        let location = engine
+            .inspect()
+            .unwrap()
+            .scalar_location(&parse_expression(expr).unwrap().expr)
+            .unwrap();
+        let watch = watches
+            .prepare(&mut engine.process, id as u32 + 1, expr.into(), location)
+            .unwrap();
+        assert_eq!(watch.slot, id);
+        watches.records.push(watch);
+    }
+    let location = inspection::ScalarLocation {
+        address: 0x5110,
+        kind: inspection::ScalarKind::Int,
+    };
+    assert!(matches!(
+        watches.prepare(&mut engine.process, 5, "fifth".into(), location),
+        Err(watchpoints::Error::Capacity)
+    ));
+    watches.records.remove(1);
+    assert_eq!(
+        watches
+            .prepare(&mut engine.process, 5, "reuse".into(), location)
+            .unwrap()
+            .slot,
+        1
+    );
+    assert!(matches!(
+        watches.prepare(
+            &mut engine.process,
+            6,
+            "bad".into(),
+            inspection::ScalarLocation {
+                address: 0x5111,
+                ..location
+            }
+        ),
+        Err(watchpoints::Error::Alignment(4))
+    ));
+}

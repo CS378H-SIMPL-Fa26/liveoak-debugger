@@ -2,6 +2,8 @@
 
 mod breakpoints;
 mod inspection;
+#[allow(dead_code)]
+mod watchpoints;
 
 use nix::errno::Errno;
 
