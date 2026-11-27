@@ -964,29 +964,12 @@ fn unchanged_watch_continues_but_completes_requested_steps() {
 }
 
 #[test]
-fn baselines_refresh_once_before_execution_and_read_errors_do_not_resume() {
-    for command in [
-        Command::Continue,
-        Command::StepInstruction,
-        Command::Step,
-        Command::Next,
-        Command::Run,
-    ] {
-        let mut engine = inspecting();
-        set(&mut engine, "watch count").unwrap();
-        set(&mut engine, "set var count = 9").unwrap();
-        assert_eq!(engine.watches.records[0].value, Value::Int(5));
-        if command == Command::Run {
-            engine.state = State::Loaded;
-        }
-        engine.process.fail_read = Some(CFA - 32);
-        assert!(engine.execute(&command).is_err());
-        assert_eq!(engine.process.resumes, 0);
-        engine.process.fail_read = None;
-        engine.process.stops.push_back((Stop::Exited(0), 0));
-        engine.execute(&command).unwrap();
-        assert_eq!(engine.watches.records[0].value, Value::Int(9));
-    }
+fn set_var_refreshes_watched_values() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    set(&mut engine, "set var count = 9").unwrap();
+    assert_eq!(engine.watches.records[0].value, Value::Int(9));
+    assert!(transcript(&mut engine, "set var count = 9\n").is_empty());
 }
 
 #[test]
@@ -1191,10 +1174,8 @@ fn refresh_is_atomic_across_all_active_baselines() {
     let mut engine = inspecting();
     set(&mut engine, "watch count").unwrap();
     set(&mut engine, "watch flag").unwrap();
-    set(&mut engine, "set var count = 12").unwrap();
     engine.process.fail_read = Some(CFA - 33);
-    assert!(engine.execute(&Command::Continue).is_err());
+    assert!(set(&mut engine, "set var count = 12").is_err());
     assert_eq!(engine.watches.records[0].value, Value::Int(5));
     assert_eq!(engine.watches.records[1].value, Value::Bool(true));
-    assert_eq!(engine.process.resumes, 0);
 }

@@ -114,7 +114,7 @@ pub(super) struct Change {
 }
 
 impl Watchpoints {
-    /// Read every baseline before changing any, and before executing instructions.
+    /// Re-reads every watched value, all of them before updating any.
     pub fn refresh(&mut self, process: &mut impl Process) -> Result<()> {
         let values = self
             .records
