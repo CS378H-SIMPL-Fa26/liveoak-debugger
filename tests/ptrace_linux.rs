@@ -126,12 +126,11 @@ fn hardware_write_traps_preserve_pc_and_report_all_slots() {
         let pc = process.regs().unwrap().rip;
         assert!(pc > previous_pc, "a watched store was executed twice");
         previous_pc = pc;
-        let status = process.debug_reg(6).unwrap();
-        assert_eq!(status & 15, slots);
+        // Linux resets DR6 at each trap: the last stop shows slot 2 alone.
+        assert_eq!(process.debug_reg(6).unwrap() & 15, slots);
         let mut bytes = [0; 4];
         process.read_mem(address, &mut bytes).unwrap();
         assert_eq!(i32::from_le_bytes(bytes), value);
-        process.set_debug_reg(6, status & !slots).unwrap();
     }
     process.set_debug_reg(7, control).unwrap();
     process.cont().unwrap();

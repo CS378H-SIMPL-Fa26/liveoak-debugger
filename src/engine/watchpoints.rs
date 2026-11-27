@@ -80,9 +80,6 @@ impl Watchpoints {
             .ok_or(Error::Capacity)?;
         let old_address = process.debug_reg(slot)?;
         let configured = configure(control, slot, watch.location.width())?;
-        // Clear stale status before enabling the new slot.
-        let status = process.debug_reg(6)?;
-        process.set_debug_reg(6, status & !(1 << slot))?;
         process.set_debug_reg(slot, watch.location.address)?;
         if let Err(install) = process.set_debug_reg(7, configured) {
             // POKEUSER validates before committing DR7. The slot stays disabled.
@@ -148,7 +145,7 @@ fn configure(
     Ok((control & !slot_mask(slot)) | (1 << (2 * slot)) | ((1 | (length << 2)) << (16 + 4 * slot)))
 }
 
-/// A typed change, captured before clearing status or resuming again.
+/// A watched value that a write changed.
 pub(super) struct Change {
     pub number: u32,
     pub expression: String,
@@ -157,10 +154,6 @@ pub(super) struct Change {
 }
 
 impl Watchpoints {
-    pub fn owned_mask(&self) -> u64 {
-        self.records.iter().fold(0, |mask, w| mask | (1 << w.slot))
-    }
-
     /// Read every baseline before changing any, and before executing instructions.
     pub fn refresh(&mut self, process: &mut impl Process) -> Result<()> {
         let values = self
@@ -174,39 +167,29 @@ impl Watchpoints {
         Ok(())
     }
 
-    pub fn hits(&mut self, process: &mut impl Process, status: u64) -> Result<(u64, Vec<Change>)> {
-        let control = process.debug_reg(7)?;
-        let handled = self
-            .records
-            .iter()
-            .filter(|w| control & (3 << (2 * w.slot)) != 0)
-            .fold(0, |mask, w| mask | (1 << w.slot))
-            & status;
+    /// The changes among the watches whose slots DR6 `status` reports hit,
+    /// in number order. Reads every value before updating any.
+    pub fn hits(&mut self, process: &mut impl Process, status: u64) -> Result<Vec<Change>> {
+        let hit = |watch: &Watch| status & (1 << watch.slot) != 0;
         let values = self
             .records
             .iter()
-            .filter(|w| handled & (1 << w.slot) != 0)
-            .map(|w| Ok((w.number, w.location.read(process)?)))
-            .collect::<Result<Vec<_>>>()?;
-        process.set_debug_reg(6, status & !handled)?;
-        let mut changes = Vec::new();
-        for (number, value) in values {
-            let watch = self
-                .records
-                .iter_mut()
-                .find(|w| w.number == number)
-                .unwrap();
-            if value != watch.value {
-                changes.push(Change {
-                    number,
-                    expression: watch.expression.clone(),
-                    old: std::mem::replace(&mut watch.value, value.clone()),
-                    new: value,
-                });
-            }
-        }
-        changes.sort_by_key(|change| change.number);
-        Ok((handled, changes))
+            .filter(|watch| hit(watch))
+            .map(|watch| watch.location.read(process))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(self
+            .records
+            .iter_mut()
+            .filter(|watch| hit(watch))
+            .zip(values)
+            .filter(|(watch, value)| watch.value != *value)
+            .map(|(watch, value)| Change {
+                number: watch.number,
+                expression: watch.expression.clone(),
+                old: std::mem::replace(&mut watch.value, value.clone()),
+                new: value,
+            })
+            .collect())
     }
 }
 

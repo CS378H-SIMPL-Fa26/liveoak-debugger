@@ -959,14 +959,13 @@ fn unchanged_watch_continues_but_completes_requested_steps() {
         let mut engine = inspecting();
         set(&mut engine, "watch count").unwrap();
         engine.process.regs.rip = 0x1000;
-        engine.process.stops.push_back((Stop::HardwareTrap, 0x1004));
+        engine.process.stops.push_back((Stop::SingleStep, 0x1004));
         engine.process.effects.push_back((1, vec![]));
         assert_eq!(
             engine.execute(&command).unwrap(),
             vec![Event::Stopped(loc(3))]
         );
         assert_eq!(engine.process.resumes, 1);
-        assert_eq!(engine.process.debug_regs[6], 0);
     }
     let mut engine = inspecting();
     set(&mut engine, "watch count").unwrap();
@@ -1029,20 +1028,18 @@ fn repair_step_processes_watch_without_rewinding_or_running_again() {
 }
 
 #[test]
-fn concurrent_step_status_and_unknown_traps_are_not_swallowed() {
-    for (stop, status) in [
-        (Stop::HardwareTrap, 1 | (1 << 14)),
-        (Stop::SingleStep, 1),
-        (Stop::HardwareTrap, 3),
-        (Stop::OtherTrap(-6), 0),
-    ] {
-        let mut engine = inspecting();
-        set(&mut engine, "watch count").unwrap();
-        engine.process.stops.push_back((stop, 0x1008));
-        engine.process.effects.push_back((status, vec![]));
-        assert!(!engine.execute(&Command::Continue).unwrap().is_empty());
-        assert_eq!(engine.process.resumes, 1);
-    }
+fn unknown_traps_are_not_swallowed() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    engine
+        .process
+        .stops
+        .push_back((Stop::OtherTrap(-6), 0x1008));
+    assert_eq!(
+        engine.execute(&Command::Continue).unwrap(),
+        vec![Event::StoppedBySignal(Signal::SIGTRAP)]
+    );
+    assert_eq!(engine.process.resumes, 1);
 }
 
 #[test]
@@ -1066,7 +1063,6 @@ fn simultaneous_changes_report_in_id_order_after_slot_reuse_where_they_stop() {
         )
     );
     assert_eq!(engine.process.regs.rip, 0x1004);
-    assert_eq!(engine.process.debug_regs[6] & 3, 0);
     engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
     engine
         .process
@@ -1148,23 +1144,6 @@ fn next_reports_a_watch_inside_its_temporary_return_breakpoint_path() {
 }
 
 #[test]
-fn source_steps_and_repair_preserve_unowned_hardware_causes() {
-    for command in [Command::Continue, Command::Step, Command::Next] {
-        let mut engine = inspecting();
-        set(&mut engine, "watch count").unwrap();
-        set(&mut engine, "break *0x1004").unwrap();
-        engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
-        engine.process.effects.push_back((3, vec![]));
-        assert_eq!(
-            engine.execute(&command).unwrap(),
-            vec![Event::Stopped(loc(3))]
-        );
-        assert_eq!(engine.process.resumes, 1);
-        assert_eq!(engine.process.debug_regs[6], 2);
-    }
-}
-
-#[test]
 fn command_rejections_and_address_install_failure_leave_no_logical_watch() {
     let mut engine = inspecting();
     for expr in ["object", "text", "$rax", "*(int*)0x5111", "*(int*)0"] {
@@ -1206,18 +1185,23 @@ fn unchanged_internal_hits_do_not_refresh_or_hide_the_next_change() {
 }
 
 #[test]
-fn booleans_compare_values_and_disabled_slots_are_not_consumed() {
+fn boolean_watches_compare_values() {
     let mut engine = inspecting();
     set(&mut engine, "watch flag").unwrap();
+    // Any nonzero byte is still true.
     engine.process.write_mem(CFA - 33, &[2]).unwrap();
-    let (handled, changes) = engine.watches.hits(&mut engine.process, 1).unwrap();
-    assert_eq!(handled, 1);
-    assert!(changes.is_empty()); // nonzero remains true
-    engine.process.debug_regs[7] = 0;
-    let (handled, changes) = engine.watches.hits(&mut engine.process, 1).unwrap();
-    assert_eq!(handled, 0);
-    assert!(changes.is_empty());
-    assert_eq!(engine.process.debug_regs[6], 1);
+    assert!(
+        engine
+            .watches
+            .hits(&mut engine.process, 1)
+            .unwrap()
+            .is_empty()
+    );
+    engine.process.write_mem(CFA - 33, &[0]).unwrap();
+    assert_eq!(
+        engine.watches.hits(&mut engine.process, 1).unwrap().len(),
+        1
+    );
 }
 
 #[test]

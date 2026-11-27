@@ -87,8 +87,8 @@ impl Origin {
 struct AdvanceResult {
     stop: Stop,
     changes: Vec<watchpoints::Change>,
+    /// A watched value was written without changing.
     unchanged_watch: bool,
-    other_hardware_cause: bool,
 }
 
 impl AdvanceResult {
@@ -97,16 +97,12 @@ impl AdvanceResult {
             stop,
             changes: Vec::new(),
             unchanged_watch: false,
-            other_hardware_cause: false,
         }
     }
 
     /// Whether an internal step or run-to-return must yield to the user.
     fn interrupts(&self) -> bool {
-        !self.stop.is_trap()
-            || matches!(self.stop, Stop::OtherTrap(_))
-            || self.other_hardware_cause
-            || !self.changes.is_empty()
+        !self.stop.is_trap() || matches!(self.stop, Stop::OtherTrap(_)) || !self.changes.is_empty()
     }
 }
 
@@ -306,13 +302,8 @@ impl<P: Process> Engine<P> {
         }
     }
 
-    /// All resumes process hardware status before any internal loop can run again.
+    /// Resumes once and reads which watches the stop hit.
     fn advance(&mut self, single_step: bool) -> Result<AdvanceResult> {
-        if self.watches.owned_mask() != 0 {
-            let status = self.process.debug_reg(6)?;
-            // BS is sticky too; consume the prior step's status before resuming.
-            self.process.set_debug_reg(6, status & !(1 << 14))?;
-        }
         if single_step {
             self.process.step()?;
         } else {
@@ -320,18 +311,14 @@ impl<P: Process> Engine<P> {
         }
         let stop = self.process.wait()?;
         let mut result = AdvanceResult::new(stop);
-        if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && self.watches.owned_mask() != 0 {
+        // Linux resets the DR6 that ptrace shows at every debug trap, so it
+        // holds this stop's causes alone. A write during a single step stops
+        // as the step (TRAP_TRACE), so only `cont` can stop on a write alone.
+        if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && !self.watches.records.is_empty()
+        {
             let status = self.process.debug_reg(6)?;
-            let (handled, changes) = self.watches.hits(&mut self.process, status)?;
-            // Suppress only a pure, owned, unchanged hardware write. Preserve BS,
-            // unowned slot hits, and BD/BT, as well as the requested step completion.
-            result.unchanged_watch = stop == Stop::HardwareTrap
-                && handled != 0
-                && status & (0xf | (7 << 13)) & !handled == 0
-                && changes.is_empty();
-            result.other_hardware_cause = (stop == Stop::HardwareTrap && handled == 0)
-                || status & (0xf | (1 << 13) | (1 << 15)) & !handled != 0;
-            result.changes = changes;
+            result.changes = self.watches.hits(&mut self.process, status)?;
+            result.unchanged_watch = stop == Stop::HardwareTrap && result.changes.is_empty();
         }
         Ok(result)
     }
