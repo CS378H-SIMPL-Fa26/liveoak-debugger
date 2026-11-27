@@ -1,4 +1,4 @@
-//! Evaluate inspection commands against one stop in the debuggee.
+//! Inspect and assign values against one stop in the debuggee.
 
 use nix::errno::Errno;
 
@@ -31,6 +31,14 @@ pub enum Error {
     UnknownClass(String),
     #[error("unsupported LiveOak type")]
     UnsupportedType,
+    #[error("expected an assignable name, field, register or int address")]
+    NotAssignable,
+    #[error("assignment requires an integer or boolean literal")]
+    InvalidAssignmentValue,
+    #[error("integer is outside the signed 32-bit range")]
+    IntegerOutOfRange,
+    #[error("reference assignment is not supported")]
+    ReferenceAssignment,
     #[error("expected an object reference")]
     NotReference,
     #[error("expected an address")]
@@ -115,6 +123,47 @@ impl<'a, P: Process> Inspection<'a, P> {
     pub fn examine(&mut self, expr: &Expr) -> Result<Value> {
         let address = self.address(expr)?;
         self.read_int(address)
+    }
+
+    /// Resolve the destination before writing, keeping target widths independent
+    /// of the host's word size. Boolean literals are also scalar 0/1 values.
+    pub fn assign(&mut self, destination: &Expr, value: &Expr) -> Result<()> {
+        let value = match value {
+            Expr::Int(value) => *value,
+            Expr::Bool(value) => i64::from(*value),
+            _ => return Err(Error::InvalidAssignmentValue),
+        };
+        let (address, ty) = match destination {
+            Expr::Register(name) => {
+                let register = arch::named_register_mut(&mut self.regs, name)
+                    .ok_or_else(|| Error::UnknownRegister(name.clone()))?;
+                *register = value as u64;
+                self.process.set_regs(&self.regs)?;
+                return Ok(());
+            }
+            Expr::Name(_) | Expr::Field(..) => {
+                let place = self.resolve(destination)?;
+                (place.address, self.ty(place)?)
+            }
+            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
+            _ => return Err(Error::NotAssignable),
+        };
+        match ty {
+            Type::Int => {
+                let value = i32::try_from(value).map_err(|_| Error::IntegerOutOfRange)?;
+                self.write_mem(address, &value.to_le_bytes())
+            }
+            Type::Bool => self.write_mem(address, &[u8::from(value != 0)]),
+            Type::Reference => Err(Error::ReferenceAssignment),
+            Type::Class { .. } => Err(Error::UnsupportedType),
+        }
+    }
+
+    fn write_mem(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        add(address, bytes.len() as u64)?;
+        self.process
+            .write_mem(address, bytes)
+            .map_err(|_| Error::Memory(address))
     }
 
     fn subprogram(&self) -> Result<&'a Subprogram> {
