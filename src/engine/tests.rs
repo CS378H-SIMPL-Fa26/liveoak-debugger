@@ -1045,6 +1045,30 @@ fn simultaneous_changes_report_in_id_order_after_slot_reuse_where_they_stop() {
 }
 
 #[test]
+fn a_watch_that_stops_at_a_breakpoint_reports_both() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch count").unwrap();
+    set(&mut engine, "break *0x1004").unwrap();
+    engine.process.regs.rip = 0x1000;
+    engine
+        .process
+        .stops
+        .extend([(Stop::HardwareTrap, 0x1004), (Stop::SingleStep, 0x1008)]);
+    engine
+        .process
+        .effects
+        .push_back((1, vec![(CFA - 32, 6_i32.to_le_bytes().to_vec())]));
+    assert_eq!(
+        transcript(&mut engine, "continue\nstepi\n"),
+        concat!(
+            "Hit watchpoint 1: count at a.lo:3\nOld value = 5\nNew value = 6\n",
+            "Hit breakpoint 2: a.lo:3\n",
+            "Stopped: a.lo:3\n"
+        )
+    );
+}
+
+#[test]
 fn changed_watches_interrupt_all_steps_and_use_debugger_edits_as_baseline() {
     for command in [
         Command::Continue,

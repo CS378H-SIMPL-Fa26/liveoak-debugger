@@ -432,10 +432,11 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
         if !result.changes.is_empty() {
-            // A data trap stops after the store; like gdb, report where.
+            // A data trap stops after the store; like gdb, report where. If a
+            // breakpoint is there, gdb reports it as hit too, after the watches.
             let pc = self.process.regs()?.rip;
             let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
-            return Ok(result
+            let mut events: Vec<Event> = result
                 .changes
                 .into_iter()
                 .map(|change| Event::WatchpointHit {
@@ -445,7 +446,11 @@ impl<P: Process> Engine<P> {
                     old: change.old,
                     new: change.new,
                 })
-                .collect());
+                .collect();
+            if let Some(n) = self.breakpoints.user_at(pc) {
+                events.push(Event::BreakpointHit { n, loc });
+            }
+            return Ok(events);
         }
         Ok(vec![match result.stop {
             // A step or a trap; either way, a user breakpoint here is hit.
