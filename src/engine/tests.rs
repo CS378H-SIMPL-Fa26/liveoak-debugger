@@ -22,10 +22,8 @@ use crate::transcript::SourceLoc;
 #[derive(Default)]
 struct Scripted {
     stops: VecDeque<(Stop, u64)>,
-    rip: u64,
-    rbp: u64,
+    regs: Regs,
     memory: HashMap<u64, u8>,
-    other_regs: Regs,
     /// The addresses holding a trap at each `cont`.
     traps_at_cont: Vec<Vec<u64>>,
 }
@@ -65,17 +63,11 @@ impl Process for Scripted {
     }
 
     fn regs(&mut self) -> process::Result<Regs> {
-        Ok(Regs {
-            rip: self.rip,
-            rbp: self.rbp,
-            ..self.other_regs
-        })
+        Ok(self.regs)
     }
 
     fn set_regs(&mut self, regs: &Regs) -> process::Result<()> {
-        self.other_regs = *regs;
-        self.rip = regs.rip;
-        self.rbp = regs.rbp;
+        self.regs = *regs;
         Ok(())
     }
 
@@ -99,7 +91,7 @@ impl Process for Scripted {
 
     fn wait(&mut self) -> process::Result<Stop> {
         let (stop, rip) = self.stops.pop_front().expect("resumed past the script");
-        self.rip = rip;
+        self.regs.rip = rip;
         Ok(stop)
     }
 }
@@ -146,7 +138,10 @@ fn program() -> DebugInfo {
 fn running(stops: impl IntoIterator<Item = (Stop, u64)>) -> Engine<Scripted> {
     let process = Scripted {
         stops: stops.into_iter().collect(),
-        rip: 0x1000,
+        regs: Regs {
+            rip: 0x1000,
+            ..Regs::default()
+        },
         ..Scripted::default()
     };
     Engine {
@@ -287,8 +282,11 @@ fn inspected() -> DebugInfo {
 /// `out` is an `Output`.
 fn inspecting() -> Engine<Scripted> {
     let process = Scripted {
-        rip: 0x1004,
-        rbp: 0x7000,
+        regs: Regs {
+            rip: 0x1004,
+            rbp: 0x7000,
+            ..Regs::default()
+        },
         ..Scripted::default()
     };
     let mut engine = Engine {
@@ -351,7 +349,7 @@ fn info_locals_renders_each_type_and_skips_the_parameters() {
 #[test]
 fn info_locals_without_locals_says_so() {
     let mut engine = inspecting();
-    engine.process.rip = 0x1010;
+    engine.process.regs.rip = 0x1010;
     assert_eq!(transcript(&mut engine, "info locals\n"), "No locals.\n");
 }
 
@@ -379,7 +377,7 @@ fn print_finds_a_global_in_and_out_of_liveoak_code() {
         transcript(&mut engine, "print out\n"),
         "out = Output@<heap> ()\n"
     );
-    engine.process.rip = 0x2004;
+    engine.process.regs.rip = 0x2004;
     assert_eq!(
         transcript(&mut engine, "print out\n"),
         "out = Output@<heap> ()\n"
@@ -579,7 +577,7 @@ fn the_hit_leaves_the_debuggee_at_the_trap_with_its_code_restored() {
     let mut engine = running([(Stop::Trapped, 0x1005)]);
     engine.process.memory.insert(0x1004, 0x55);
     transcript(&mut engine, "break a.lo:3\ncontinue\n");
-    assert_eq!(engine.process.rip, 0x1004);
+    assert_eq!(engine.process.regs.rip, 0x1004);
     assert_eq!(engine.process.memory[&0x1004], 0x55);
 }
 
@@ -594,7 +592,7 @@ fn a_step_that_reaches_a_breakpoint_reports_the_hit() {
         transcript(&mut engine, "break a.lo:3\nstepi\n"),
         "Breakpoint 1 at a.lo:3 (main)\nHit breakpoint 1: a.lo:3\n"
     );
-    engine.process.rip = 0x1000;
+    engine.process.regs.rip = 0x1000;
     assert_eq!(
         transcript(&mut engine, "next\n"),
         "Hit breakpoint 1: a.lo:3\n"
