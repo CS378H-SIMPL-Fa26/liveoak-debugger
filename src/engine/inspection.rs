@@ -3,7 +3,7 @@
 use nix::errno::Errno;
 
 use crate::arch;
-use crate::command::Expr;
+use crate::command::{Expr, Literal};
 use crate::debug_info::DebugInfo;
 use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::debug_info::types::{Field, Type, TypeId};
@@ -33,8 +33,6 @@ pub enum Error {
     UnsupportedType,
     #[error("expected an assignable name, field, register or int address")]
     NotAssignable,
-    #[error("assignment requires an integer or boolean literal")]
-    InvalidAssignmentValue,
     #[error("reference assignment is not supported")]
     ReferenceAssignment,
     #[error("expected an object reference")]
@@ -107,7 +105,6 @@ impl<'a, P: Process> Inspection<'a, P> {
             }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
-            Expr::Bool(value) => Ok(Value::Bool(*value)),
             Expr::IntAt { base, offset } => {
                 let address = self.int_address(base, *offset)?;
                 self.read_int(address)
@@ -123,13 +120,10 @@ impl<'a, P: Process> Inspection<'a, P> {
         self.read_int(address)
     }
 
-    /// Resolve the destination before writing, keeping target widths independent
-    /// of the host's word size. Boolean literals are also scalar 0/1 values.
-    pub fn assign(&mut self, destination: &Expr, value: &Expr) -> Result<()> {
+    pub fn assign(&mut self, destination: &Expr, value: Literal) -> Result<()> {
         let value = match value {
-            Expr::Int(value) => *value,
-            Expr::Bool(value) => i64::from(*value),
-            _ => return Err(Error::InvalidAssignmentValue),
+            Literal::Int(value) => value,
+            Literal::Bool(value) => i64::from(value),
         };
         let (address, ty) = match destination {
             Expr::Register(name) => {
@@ -144,7 +138,7 @@ impl<'a, P: Process> Inspection<'a, P> {
                 (place.address, self.ty(place)?)
             }
             Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
-            _ => return Err(Error::NotAssignable),
+            Expr::Int(_) => return Err(Error::NotAssignable),
         };
         match ty {
             // Like gdb, an int destination keeps the literal's low 32 bits.
@@ -256,7 +250,6 @@ impl<'a, P: Process> Inspection<'a, P> {
                 let address = self.int_address(base, *offset)?;
                 Ok(i32::from_le_bytes(self.read(address)?) as u64)
             }
-            Expr::Bool(_) => Err(Error::NotAddress),
         }
     }
 

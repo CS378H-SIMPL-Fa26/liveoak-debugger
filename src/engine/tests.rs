@@ -762,20 +762,14 @@ fn invalid_assignments_leave_memory_and_registers_unchanged() {
 
 #[test]
 fn assignment_validates_direct_ast_input_and_address_overflow() {
-    use crate::command::{Expr, Expression};
-    for (destination, value, expected) in [
-        (Expr::Int(5), Expr::Int(1), inspection::Error::NotAssignable),
-        (
-            Expr::Name("count".into()),
-            Expr::Name("n".into()),
-            inspection::Error::InvalidAssignmentValue,
-        ),
+    use crate::command::{Expr, Expression, Literal};
+    for (destination, expected) in [
+        (Expr::Int(5), inspection::Error::NotAssignable),
         (
             Expr::IntAt {
                 base: Box::new(Expr::Int(-1)),
                 offset: 0,
             },
-            Expr::Int(1),
             inspection::Error::AddressOverflow,
         ),
         (
@@ -783,7 +777,6 @@ fn assignment_validates_direct_ast_input_and_address_overflow() {
                 base: Box::new(Expr::Int(-1)),
                 offset: 1,
             },
-            Expr::Int(1),
             inspection::Error::AddressOverflow,
         ),
     ] {
@@ -795,10 +788,7 @@ fn assignment_validates_direct_ast_input_and_address_overflow() {
                     expr: destination,
                     text: String::new()
                 },
-                value: Expression {
-                    expr: value,
-                    text: String::new()
-                },
+                value: Literal::Int(1),
             }),
             Err(Error::Inspection(expected))
         );

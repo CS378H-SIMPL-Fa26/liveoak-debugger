@@ -1,6 +1,6 @@
 //! Shared, syntax-only parser for script and interactive commands.
 
-use crate::command::{Command, Expr, Expression, Location};
+use crate::command::{Command, Expr, Expression, Literal, Location};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -152,28 +152,28 @@ fn tokenize(text: &str) -> Result<Vec<Token>> {
 /// `$register`, or an address form such as `*(int*)((char*)c + 16)`. The
 /// original spelling is kept for the transcript.
 pub fn parse_expression(text: &str) -> Result<Expression> {
-    parse_with(text, ExprParser::expr)
+    let text = text.trim();
+    Ok(Expression {
+        expr: parse_with(text, ExprParser::expr)?,
+        text: text.to_owned(),
+    })
 }
 
 /// Parse the `<value>` of `set var`: a signed integer, `true` or `false`.
-pub fn parse_value(text: &str) -> Result<Expression> {
-    parse_with(text, ExprParser::value)
+pub fn parse_value(text: &str) -> Result<Literal> {
+    parse_with(text.trim(), ExprParser::value)
 }
 
-fn parse_with(text: &str, rule: fn(&mut ExprParser) -> Result<Expr>) -> Result<Expression> {
-    let text = text.trim();
+fn parse_with<T>(text: &str, rule: fn(&mut ExprParser) -> Result<T>) -> Result<T> {
     let mut parser = ExprParser {
         tokens: tokenize(text)?,
         pos: 0,
     };
-    let expr = rule(&mut parser)?;
+    let parsed = rule(&mut parser)?;
     if parser.pos != parser.tokens.len() {
         return Err(error("unexpected trailing expression input"));
     }
-    Ok(Expression {
-        expr,
-        text: text.to_owned(),
-    })
+    Ok(parsed)
 }
 
 struct ExprParser {
@@ -232,7 +232,7 @@ impl ExprParser {
         };
         i64::try_from(value).map_err(|_| error("integer is outside the signed 64-bit range"))
     }
-    fn value(&mut self) -> Result<Expr> {
+    fn value(&mut self) -> Result<Literal> {
         if let Some(Token::Name(name)) = self.peek() {
             let value = match name.as_str() {
                 "true" => true,
@@ -240,10 +240,10 @@ impl ExprParser {
                 _ => return Err(error("expected an integer, true or false")),
             };
             self.pos += 1;
-            return Ok(Expr::Bool(value));
+            return Ok(Literal::Bool(value));
         }
         let negative = self.symbol('-');
-        Ok(Expr::Int(Self::signed(self.number()?, negative)?))
+        Ok(Literal::Int(Self::signed(self.number()?, negative)?))
     }
     fn expr(&mut self) -> Result<Expr> {
         if self.symbol('*') {

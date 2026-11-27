@@ -134,7 +134,7 @@ impl<P: Process> Engine<P> {
                 value: self.inspect()?.examine(&expression.expr)?,
             }]),
             Command::SetVar { lvalue, value } => {
-                self.inspect()?.assign(&lvalue.expr, &value.expr)?;
+                self.inspect()?.assign(&lvalue.expr, *value)?;
                 Ok(vec![])
             }
             _ => Err(Error::Unimplemented),
