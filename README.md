@@ -53,7 +53,7 @@ exit
   and types from the LiveOak compilation unit, and its `.eh_frame` unwind
   rules.
 - `engine` executes commands against a `Process` and `DebugInfo`, with its
-  breakpoint bookkeeping and variable inspection.
+  breakpoint and watchpoint bookkeeping and variable inspection.
 - `frontend` parses command text and runs the batch and interactive modes.
   `command` and `transcript` are the data passed between it and the engine.
 
@@ -73,68 +73,9 @@ exit
   supplies base file names and a `Value::Ref` for each object held in a field;
   the printer only elides reference arguments in backtraces to `<heap>`.
 
-## Hardware memory watchpoints
+## Watchpoints
 
-`watch <expr>` resolves an integer (4 bytes) or boolean (1 byte) local,
-parameter, global, or field to memory once, including `this.field` and nested
-fields. Existing `*(int*)` address expressions also work. Object and String
-references, registers, and expressions that do not designate scalar memory
-are rejected. Watches can be created after `run` has stopped the program.
-
-Each watch uses one of four x86-64 write-watch slots. Addresses must be aligned
-to the scalar width; an unaligned watch is rejected rather than split across
-slots. Capacity is checked at creation. Breakpoints and watches share increasing
-IDs, and `delete N` releases coverage without renumbering surviving records.
-Failed hardware installation does not acknowledge a watch or consume an ID.
-
-The engine retains each resolved address. It does not follow moving GC, changes
-to an object reference, or frame lifetime: delete stack watches before returning
-from their frames, and delete heap watches before storage moves or is reused.
-These are implementation limitations, not claims that every excluded case is
-excluded from grading.
-
-Hardware writes trap after execution. Changed values produce the existing
-`Hit watchpoint` transcript, ordered by ID when several watches change together.
-Same-value writes are silent; stepping still completes and other stop causes
-are retained. The write site's line is looked up at RIP - 1 for ordinary stores;
-execution resumes at the unchanged RIP, without executing the store twice.
-
-Debugger assignments do not emit watch events. At the start of each user
-execution command (`run` where applicable, `continue`, `stepi`, `step`, `next`),
-all active baselines are read once, before any target instruction executes.
-Thus `set var` edits become the next command's baseline. A failed baseline read
-fails the command without resuming; internal step/resume loops never refresh
-baselines. Watches in another frame continue to read their original addresses.
-
-The backend uses Linux `PTRACE_PEEKUSER`/`POKEUSER` with the platform's `user`
-layout for DR0–DR3, DR6, and DR7. DR4/DR5 and out-of-range indices are rejected.
-DR7 changes affect only the selected slot; installation writes the disabled
-slot's address first and enables it last, rolling the address back on failure.
-Deletion disables the slot before removing its record. `GETSIGINFO` preserves
-the trap kind, DR6 identifies all indicated enabled watches, and only handled
-slot status is cleared. The previous single-step status is cleared before the
-next resume. Software-breakpoint repair and temporary return breakpoints use
-the same hit-processing path as ordinary execution.
-
-### Validation on genuine Linux x86-64
-
-The assembly hardware test needs `cc` and Linux ptrace permissions:
-
-```sh
-cargo test --test ptrace_linux
-```
-
-Compile `tests/fixtures/watchpoints.lo` with the current LiveOak compiler's
-`native-compile -g` mode and runtime archive. Then run the conformance triple
-and the `next` regression:
-
-```sh
-LIVEOAK_WATCHPOINTS_BINARY=/absolute/path/to/watchpoints \
-  cargo test --test watchpoints_linux -- --ignored
-```
-
-The fixture's `.commands` and `.expected` files cover field and raw aliases,
-locals, booleans, simultaneous hits, unchanged writes, the assignment baseline,
-and deletion before frame return. The expected transcript must still be verified
-on genuine x86-64 Linux. Apple Silicon mocks, compile checks, and translated x86
-containers do not establish live hardware-watchpoint correctness.
+`watch` takes an int or bool variable, field, or `*(int*)` address and holds
+one of the four x86-64 debug-register slots. It watches the address the
+expression had when it was set, so delete a watch on a local before its frame
+returns.
