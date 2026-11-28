@@ -1,0 +1,24 @@
+class Box(int v;) [
+  Box(int n, String s, Box other, bool f) {
+    v = n;
+  }
+] {}
+
+class Main() {
+  int fact(int n, Box b) {
+    int r;
+    Box c;
+    if ((n < 2)) {
+      c = new Box(n, "hi", null, true);
+      r = 1;
+    } else {
+      r = (n * this.fact((n - 1), b));
+    }
+    return r;
+  }
+  int main() {
+    Box b;
+    b = new Box(0, "x", null, false);
+    return this.fact(3, b);
+  }
+}
