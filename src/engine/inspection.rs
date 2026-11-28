@@ -312,7 +312,11 @@ impl<'a, P: Process> Inspection<'a, P> {
     /// The frame's CFA. The unwind rules give it at every instruction, so
     /// before the prologue ends this reads the slots as they are, like gdb.
     fn frame_base(&self) -> Result<u64> {
-        self.debug.frames.cfa(&self.regs).map_err(Error::Unwind)
+        self.debug
+            .frames
+            .caller_rules(self.regs.rip, &self.regs)
+            .map(|rules| rules.cfa)
+            .map_err(Error::Unwind)
     }
 
     /// Where `variable` is; `frame` gives the frame base, for a home slot.

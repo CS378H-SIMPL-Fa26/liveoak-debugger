@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gimli::{
     BaseAddresses, CfaRule, EhFrame, EndianRcSlice, RegisterRule, RunTimeEndian, UnwindContext,
-    UnwindSection, UnwindTableRow, X86_64,
+    UnwindSection, X86_64,
 };
 
 use super::elf::Reader;
@@ -43,14 +43,14 @@ impl FrameInfo {
         Self { section, bases }
     }
 
-    pub fn cfa(&self, regs: &Regs) -> gimli::Result<u64> {
-        let mut context = UnwindContext::new();
-        cfa(self.row(regs.rip, &mut context)?.cfa(), regs)
-    }
-
     pub fn caller_rules(&self, pc: u64, regs: &Regs) -> gimli::Result<CallerRules> {
         let mut context = UnwindContext::new();
-        let row = self.row(pc, &mut context)?;
+        let row = self.section.unwind_info_for_address(
+            &self.bases,
+            &mut context,
+            pc,
+            EhFrame::cie_from_offset,
+        )?;
         Ok(CallerRules {
             cfa: cfa(row.cfa(), regs)?,
             rip: row.register(X86_64::RA).unwrap_or(RegisterRule::Undefined),
@@ -58,15 +58,6 @@ impl FrameInfo {
             // prologue saves it and sets an explicit offset rule.
             rbp: row.register(X86_64::RBP).unwrap_or(RegisterRule::SameValue),
         })
-    }
-
-    fn row<'a>(
-        &self,
-        pc: u64,
-        context: &'a mut UnwindContext<usize>,
-    ) -> gimli::Result<&'a UnwindTableRow<usize>> {
-        self.section
-            .unwind_info_for_address(&self.bases, context, pc, EhFrame::cie_from_offset)
     }
 }
 
