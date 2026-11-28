@@ -43,12 +43,13 @@ impl FrameInfo {
         Self { section, bases }
     }
 
-    pub fn caller_rules(&self, pc: u64, regs: &Regs) -> gimli::Result<CallerRules> {
+    /// The rules of the row covering `regs.rip`, with its CFA evaluated.
+    pub fn caller_rules(&self, regs: &Regs) -> gimli::Result<CallerRules> {
         let mut context = UnwindContext::new();
         let row = self.section.unwind_info_for_address(
             &self.bases,
             &mut context,
-            pc,
+            regs.rip,
             EhFrame::cie_from_offset,
         )?;
         Ok(CallerRules {

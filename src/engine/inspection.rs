@@ -140,15 +140,17 @@ impl<'a, P: Process> Inspection<'a, P> {
 
     pub fn backtrace(&mut self) -> Result<Vec<Frame>> {
         let mut frames = Vec::new();
+        // In a caller, `rip` is the byte before the return address. That
+        // byte is inside the call instruction, while the return address
+        // can already be on the following source line.
         let mut regs = self.regs;
-        let mut pc = regs.rip;
         loop {
-            let subprogram = self.debug.subprograms.at(pc);
+            let subprogram = self.debug.subprograms.at(regs.rip);
             if subprogram.is_some_and(|subprogram| subprogram.external) {
                 // The C entry point is the bottom of the LiveOak call stack.
                 break;
             }
-            let rules = match self.debug.frames.caller_rules(pc, &regs) {
+            let rules = match self.debug.frames.caller_rules(&regs) {
                 Ok(rules) => rules,
                 Err(gimli::Error::NoUnwindInfoForAddress) if subprogram.is_none() => break,
                 Err(error) => return Err(Error::Unwind(error)),
@@ -157,7 +159,7 @@ impl<'a, P: Process> Inspection<'a, P> {
                 let loc = self
                     .debug
                     .lines
-                    .line_of(pc)
+                    .line_of(regs.rip)
                     .ok_or_else(|| Error::NoFrameLine(subprogram.name.clone()))?;
                 frames.push(Frame {
                     index: frames.len() as u32,
@@ -181,10 +183,7 @@ impl<'a, P: Process> Inspection<'a, P> {
                 .saved_register(&rules.rbp, rules.cfa, regs.rbp)?
                 .unwrap_or_default();
             regs.rsp = rules.cfa;
-            regs.rip = return_pc;
-            // A return address can already be on the following source line.
-            // Its preceding byte is inside the caller's call instruction.
-            pc = call_pc;
+            regs.rip = call_pc;
         }
         Ok(frames)
     }
@@ -314,7 +313,7 @@ impl<'a, P: Process> Inspection<'a, P> {
     fn frame_base(&self) -> Result<u64> {
         self.debug
             .frames
-            .caller_rules(self.regs.rip, &self.regs)
+            .caller_rules(&self.regs)
             .map(|rules| rules.cfa)
             .map_err(Error::Unwind)
     }
