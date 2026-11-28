@@ -107,6 +107,8 @@ impl Subprograms {
         self.at(address).filter(|subprogram| !subprogram.external)
     }
 
+    /// The subprogram whose code covers `address`, the C entry point
+    /// included.
     pub fn at(&self, address: u64) -> Option<&Subprogram> {
         let after = self
             .subprograms
