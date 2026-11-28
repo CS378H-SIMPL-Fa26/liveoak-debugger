@@ -35,8 +35,6 @@ pub enum Error {
     Inspection(#[from] inspection::Error),
     #[error(transparent)]
     Watch(#[from] watchpoints::Error),
-    #[error("not implemented yet")]
-    Unimplemented,
     #[error(transparent)]
     Process(#[from] Errno),
 }
@@ -169,6 +167,7 @@ impl<P: Process> Engine<P> {
                     expr: expression.text.clone(),
                 }])
             }
+            Command::Backtrace => Ok(vec![Event::Backtrace(self.inspect()?.backtrace()?)]),
             Command::InfoLocals => Ok(vec![Event::Locals(self.inspect()?.locals()?)]),
             Command::Print(expression) => Ok(vec![Event::Value {
                 expr: expression.text.clone(),
@@ -185,7 +184,6 @@ impl<P: Process> Engine<P> {
                 self.watches.refresh(&mut self.process)?;
                 Ok(vec![])
             }
-            _ => Err(Error::Unimplemented),
         }
     }
 

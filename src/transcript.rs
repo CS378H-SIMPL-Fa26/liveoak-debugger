@@ -25,6 +25,8 @@ pub enum Value {
     Str(String),
     /// A null reference.
     Null,
+    /// A non-null reference whose address and class are elided in a backtrace.
+    HeapRef,
     /// An object with its dynamic class and fields. A field that holds an
     /// object is a [`Value::Ref`], never a nested `Object`.
     Object {
@@ -98,6 +100,7 @@ impl fmt::Display for Value {
             Self::Int(n) => write!(f, "{n}"),
             Self::Bool(b) => write!(f, "{b}"),
             Self::Null => f.write_str("null"),
+            Self::HeapRef => f.write_str("<heap>"),
             Self::Str(s) => {
                 f.write_str("\"")?;
                 for c in s.chars() {
@@ -153,18 +156,12 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
         Event::StoppedBySignal(signal) => writeln!(out, "Stopped by signal {signal}"),
         Event::Backtrace(frames) => {
             for frame in frames {
-                write!(out, "#{:<2} {} (", frame.index, frame.function)?;
+                write!(out, "#{} {} (", frame.index, frame.function)?;
                 for (i, (name, value)) in frame.args.iter().enumerate() {
                     if i > 0 {
                         write!(out, ", ")?;
                     }
-                    write!(out, "{name}=")?;
-                    match value {
-                        Value::Object { .. } | Value::Ref { .. } | Value::Str(_) => {
-                            write!(out, "<heap>")?
-                        }
-                        _ => write!(out, "{value}")?,
-                    }
+                    write!(out, "{name}={value}")?;
                 }
                 writeln!(out, ") at {}", frame.loc)?;
             }

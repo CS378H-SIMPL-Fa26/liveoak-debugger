@@ -104,12 +104,18 @@ impl Subprograms {
     /// The method or constructor whose code covers `address`. The C entry
     /// point is not one of them.
     pub fn containing(&self, address: u64) -> Option<&Subprogram> {
+        self.at(address).filter(|subprogram| !subprogram.external)
+    }
+
+    /// The subprogram whose code covers `address`, the C entry point
+    /// included.
+    pub fn at(&self, address: u64) -> Option<&Subprogram> {
         let after = self
             .subprograms
             .partition_point(|subprogram| subprogram.range.start <= address);
         self.subprograms[..after]
             .last()
-            .filter(|subprogram| !subprogram.external && subprogram.range.contains(&address))
+            .filter(|subprogram| subprogram.range.contains(&address))
     }
 
     /// The program's methods and constructors with this source name, in
