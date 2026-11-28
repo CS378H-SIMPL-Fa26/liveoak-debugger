@@ -190,20 +190,24 @@ const OUTPUT: TypeId = UnitOffset(7);
 /// The frame base of `main` when `rbp` is 0x7000.
 const CFA: u64 = 0x7010;
 
-/// The unwind rule for `main`, 0x1000..0x1010: the CFA is `rbp + 16`.
+/// The unwind rules for `main`, `bump` and a helper without a subprogram
+/// at 0x1020..0x1030, each past its prologue: the CFA is `rbp + 16`, the
+/// return address is at CFA - 8 and the caller's `rbp` at CFA - 16.
 fn frames() -> FrameInfo {
     let mut eh_frame = Vec::new();
     // A CIE: version 1, augmentation "zR", code alignment 1, data
     // alignment -8, return address register 16, absolute 4-byte FDE
-    // addresses, and DW_CFA_def_cfa rbp, 16.
-    eh_frame.extend(16_u32.to_le_bytes());
+    // addresses, DW_CFA_def_cfa rbp, 16, DW_CFA_offset r16, 1 and
+    // DW_CFA_offset rbp, 2.
+    eh_frame.extend(20_u32.to_le_bytes());
     eh_frame.extend(0_u32.to_le_bytes());
     eh_frame.extend([1, b'z', b'R', 0, 1, 0x78, 16, 1, 0x03, 0x0c, 6, 16]);
+    eh_frame.extend([0x90, 1, 0x86, 2]);
     // Its FDE, whose CIE pointer is its own offset from the CIE.
     eh_frame.extend(16_u32.to_le_bytes());
-    eh_frame.extend(24_u32.to_le_bytes());
+    eh_frame.extend(28_u32.to_le_bytes());
     eh_frame.extend(0x1000_u32.to_le_bytes());
-    eh_frame.extend(0x10_u32.to_le_bytes());
+    eh_frame.extend(0x30_u32.to_le_bytes());
     // No augmentation data, then DW_CFA_nop padding.
     eh_frame.extend([0, 0, 0, 0]);
     eh_frame.extend(0_u32.to_le_bytes());
@@ -228,7 +232,7 @@ fn field(name: &str, ty: TypeId, offset: u64) -> Field {
     }
 }
 
-/// [`program`] with variables in `main`, the global `out`, the classes
+/// [`program`] with variables in `main` and `bump`, the global `out`, the classes
 /// `Base`, `Child`, `String` and `Output`, and unwind rules.
 fn inspected() -> DebugInfo {
     let mut main = subprogram("main", 0x1000..0x1010, false);
@@ -241,14 +245,18 @@ fn inspected() -> DebugInfo {
         variable("object", false, REF, -56),
         variable("none", false, REF, -64),
     ];
+    let mut bump = subprogram("bump", 0x1010..0x1020, false);
+    bump.variables = vec![
+        variable("this", true, REF, -24),
+        variable("k", true, INT, -28),
+        variable("text", true, REF, -40),
+        variable("none", true, REF, -48),
+        variable("ok", true, BOOL, -49),
+    ];
     let mut debug = program();
-    debug.subprograms = [
-        main,
-        subprogram("bump", 0x1010..0x1020, false),
-        subprogram("main", 0x2000..0x2010, true),
-    ]
-    .into_iter()
-    .collect();
+    debug.subprograms = [main, bump, subprogram("main", 0x2000..0x2010, true)]
+        .into_iter()
+        .collect();
     for (id, ty) in [
         (INT, Type::Int),
         (BOOL, Type::Bool),
@@ -374,6 +382,65 @@ fn info_locals_without_locals_says_so() {
     let mut engine = inspecting();
     engine.process.regs.rip = 0x1010;
     assert_eq!(transcript(&mut engine, "info locals\n"), "No locals.\n");
+}
+
+/// [`inspecting`], stopped in `bump`, which `main` called from line 3,
+/// which the helper called, which the C entry point called. Each frame
+/// saves its caller's `rbp` at `rbp` and the return address above it.
+fn unwinding() -> Engine<Scripted> {
+    let mut engine = inspecting();
+    engine.process.regs = Regs {
+        rip: 0x1014,
+        rbp: 0x6e00,
+        rsp: 0x6dc0,
+        ..Regs::default()
+    };
+    let bump = 0x6e10;
+    let memory = &mut engine.process;
+    let mut write = |address: u64, bytes: &[u8]| memory.write_mem(address, bytes).unwrap();
+    for (rbp, caller_rbp, return_address) in [
+        (0x6e00, 0x7000, 0x1009),
+        (0x7000, 0x7100, 0x1025),
+        (0x7100, 0, 0x2008),
+    ] {
+        write(rbp, &u64::to_le_bytes(caller_rbp));
+        write(rbp + 8, &u64::to_le_bytes(return_address));
+    }
+    write(bump - 24, &0x5100_u64.to_le_bytes());
+    write(bump - 28, &(-4_i32).to_le_bytes());
+    write(bump - 40, &0x5000_u64.to_le_bytes());
+    write(bump - 48, &0_u64.to_le_bytes());
+    write(bump - 49, &[0]);
+    engine
+}
+
+#[test]
+fn backtrace_lists_liveoak_frames_down_to_the_c_entry_point() {
+    assert_eq!(
+        transcript(&mut unwinding(), "backtrace\n"),
+        concat!(
+            "#0 bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
+            "#1 main (n=3) at a.lo:3\n",
+        ),
+    );
+}
+
+#[test]
+fn backtrace_stops_at_a_caller_below_its_callee() {
+    let mut engine = unwinding();
+    // main's saved rbp now names bump's frame, which would return into
+    // main again and cycle.
+    engine
+        .process
+        .write_mem(0x7000, &0x6e00_u64.to_le_bytes())
+        .unwrap();
+    assert_eq!(
+        transcript(&mut engine, "backtrace\n"),
+        concat!(
+            "#0 bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
+            "#1 main (n=3) at a.lo:3\n",
+        ),
+    );
 }
 
 #[test]
