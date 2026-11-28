@@ -70,12 +70,5 @@ exit
 - `frontend::run_repl` accepts a `LineReader`, executor, output, and diagnostics.
   The production reader is `rustyline::DefaultEditor`.
 - `transcript::write_event` is the sole event-to-text printer. The engine
-  supplies base file names and a `Value::Ref` for each object held in a field;
-  the printer only elides reference arguments in backtraces to `<heap>`.
-
-## Watchpoints
-
-`watch` takes an int or bool variable, field, or `*(int*)` address and holds
-one of the four x86-64 debug-register slots. It watches the address the
-expression had when it was set, so delete a watch on a local before its frame
-returns.
+  supplies base file names, a `Value::Ref` for each object held in a field,
+  and a `Value::HeapRef` for each non-null reference argument in a backtrace.

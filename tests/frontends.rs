@@ -371,7 +371,7 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
         },
         Event::Locals(vec![]),
         Event::Locals(vec![
-            ("n".into(), object.clone()),
+            ("n".into(), object),
             ("s".into(), Value::Str("a\"b\n\\".into())),
         ]),
         Event::Backtrace(vec![
@@ -380,8 +380,8 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
                 function: "f".into(),
                 args: vec![
                     ("x".into(), Value::Int(-2)),
-                    ("n".into(), object),
-                    ("s".into(), Value::Str("hi".into())),
+                    ("n".into(), Value::HeapRef),
+                    ("s".into(), Value::HeapRef),
                     ("z".into(), Value::Null),
                 ],
                 loc: SourceLoc {

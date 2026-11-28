@@ -161,13 +161,7 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
                     if i > 0 {
                         write!(out, ", ")?;
                     }
-                    write!(out, "{name}=")?;
-                    match value {
-                        Value::Object { .. } | Value::Ref { .. } | Value::Str(_) => {
-                            write!(out, "<heap>")?
-                        }
-                        _ => write!(out, "{value}")?,
-                    }
+                    write!(out, "{name}={value}")?;
                 }
                 writeln!(out, ") at {}", frame.loc)?;
             }
