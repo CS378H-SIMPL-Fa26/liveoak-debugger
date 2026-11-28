@@ -1,5 +1,6 @@
 //! Inspect and assign values against one stop in the debuggee.
 
+use gimli::RegisterRule;
 use nix::errno::Errno;
 
 use crate::arch;
@@ -8,7 +9,7 @@ use crate::debug_info::DebugInfo;
 use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::debug_info::types::{Field, Type, TypeId};
 use crate::process::{Process, Regs};
-use crate::transcript::Value;
+use crate::transcript::{Frame, Value};
 
 // LiveOak's native x86-64 object and class-descriptor ABI.
 const CLASS_NAME_LEN: u64 = 8;
@@ -21,6 +22,10 @@ pub enum Error {
     NoFrame,
     #[error("cannot find the frame base: {0}")]
     Unwind(gimli::Error),
+    #[error("no source line for frame \"{0}\"")]
+    NoFrameLine(String),
+    #[error("unsupported rule for a saved frame register")]
+    SavedRegister,
     #[error("no variable named \"{0}\" in the current frame")]
     UnknownVariable(String),
     #[error("no register named \"{0}\"")]
@@ -129,6 +134,96 @@ impl<'a, P: Process> Inspection<'a, P> {
                     .and_then(|place| self.read_value(place))
                     .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 Ok((variable.name.clone(), value))
+            })
+            .collect()
+    }
+
+    pub fn backtrace(&mut self) -> Result<Vec<Frame>> {
+        let mut frames = Vec::new();
+        let mut regs = self.regs;
+        let mut pc = regs.rip;
+        loop {
+            let subprogram = self.debug.subprograms.at(pc);
+            if subprogram.is_some_and(|subprogram| subprogram.external) {
+                // The C entry point is the bottom of the LiveOak call stack.
+                break;
+            }
+            let rules = match self.debug.frames.caller_rules(pc, &regs) {
+                Ok(rules) => rules,
+                Err(gimli::Error::NoUnwindInfoForAddress) if subprogram.is_none() => break,
+                Err(error) => return Err(Error::Unwind(error)),
+            };
+            if let Some(subprogram) = subprogram {
+                let loc = self
+                    .debug
+                    .lines
+                    .line_of(pc)
+                    .ok_or_else(|| Error::NoFrameLine(subprogram.name.clone()))?;
+                frames.push(Frame {
+                    index: frames.len() as u32,
+                    function: subprogram.name.clone(),
+                    args: self.arguments(subprogram, rules.cfa),
+                    loc,
+                });
+            }
+            // Every caller must be higher on the stack. A malformed chain
+            // cannot make the walk cycle or move into younger frames.
+            if rules.cfa <= regs.rsp {
+                break;
+            }
+            let Some(return_pc) = self.saved_register(&rules.rip, rules.cfa, regs.rip)? else {
+                break;
+            };
+            let Some(call_pc) = return_pc.checked_sub(1) else {
+                break;
+            };
+            regs.rbp = self
+                .saved_register(&rules.rbp, rules.cfa, regs.rbp)?
+                .unwrap_or_default();
+            regs.rsp = rules.cfa;
+            regs.rip = return_pc;
+            // A return address can already be on the following source line.
+            // Its preceding byte is inside the caller's call instruction.
+            pc = call_pc;
+        }
+        Ok(frames)
+    }
+
+    fn saved_register(
+        &mut self,
+        rule: &RegisterRule<usize>,
+        cfa: u64,
+        current: u64,
+    ) -> Result<Option<u64>> {
+        match *rule {
+            RegisterRule::Offset(offset) => {
+                let address = cfa
+                    .checked_add_signed(offset)
+                    .ok_or(Error::AddressOverflow)?;
+                self.read_pointer(address).map(Some)
+            }
+            RegisterRule::SameValue => Ok(Some(current)),
+            RegisterRule::Undefined => Ok(None),
+            _ => Err(Error::SavedRegister),
+        }
+    }
+
+    fn arguments(&mut self, subprogram: &Subprogram, cfa: u64) -> Vec<(String, Value)> {
+        subprogram
+            .variables
+            .iter()
+            .filter(|variable| variable.parameter && variable.name != "this")
+            .map(|variable| {
+                let value = Self::variable_place(variable, || Ok(cfa))
+                    .and_then(|place| match self.ty(place)? {
+                        Type::Reference => Ok(match self.read_pointer(place.address)? {
+                            0 => Value::Null,
+                            _ => Value::HeapRef,
+                        }),
+                        _ => self.read_field(place),
+                    })
+                    .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
+                (variable.name.clone(), value)
             })
             .collect()
     }
