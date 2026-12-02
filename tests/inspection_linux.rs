@@ -33,7 +33,7 @@ fn prints_live_typed_values_in_batch_mode() {
             "missing = null\n",
             "child.peer.score = 2\n",
             "*(int*)((char*)child + 16) = -7\n",
-            "out = Output@<heap> ()\n",
+            "out = Output@<heap>\n",
             "Hit breakpoint 2: inspection.lo:15\n",
             "No locals.\n",
             "extra = 9\n",

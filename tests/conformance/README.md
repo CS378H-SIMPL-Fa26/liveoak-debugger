@@ -141,5 +141,26 @@ To rerun one manually:
 
 On macOS you can run the platform-independent debugger tests with
 `cargo test --locked` from the debugger directory. They cover the Rust
-frontend and other portable logic. The nine live cases above require the guest
+frontend and other portable logic. The live cases above require the guest
 or the course host.
+
+## Reference memory watch cases
+
+| Case | Behavior under test |
+| --- | --- |
+| `reference_slots` | Null/object transitions, identical objects at distinct pointers, same-pointer stores, old snapshots after pointee mutation, four mixed slots, deletion/reuse, and simultaneous reports in ID order. |
+| `reference_strings` | Distinct runtime concatenations with identical text, same-pointer stores, and replacements with different text. |
+| `reference_fields` | Reference fields written through the GC write barrier, and a nested field whose fixed address remains watched after its intermediate reference changes. |
+| `reference_parameters` | Reference parameter replacement by an identically rendered object, same-pointer stores, null assignment, and deletion before return. |
+
+These cases use the same runner and triple format above. All allocations occur
+before watch installation; none of the cases deliberately invokes collection or
+allocates in a loop. Stack watches are deleted before returning. The String case
+uses runtime concatenation twice to avoid depending on literal interning; LO
+rejects null assignment to a String, so null transitions use Object references.
+
+The goldens were checked on x86-64 Linux against the course's gdb oracle
+(lo-debugger-gdb-oracle, gdb 12.1), which agrees with `reference_slots`,
+`reference_strings` and, with its breakpoint set by line, `reference_parameters`.
+`reference_fields` stores through the GC write barrier, where the oracle has no
+LiveOak line to report and these goldens give the line the caller resumes at.

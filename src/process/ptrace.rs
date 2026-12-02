@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use nix::errno::Errno;
-use nix::libc::c_long;
+use nix::libc::{self, c_long};
 use nix::sys::personality::{self, Persona};
 use nix::sys::ptrace;
 use nix::sys::signal::{Signal, kill};
@@ -16,7 +16,7 @@ use nix::unistd::Pid;
 use super::{Process, Regs, Result, Stop};
 
 /// A child process launched under `PTRACE_TRACEME`, with address-space
-/// randomization disabled.
+/// randomization disabled where the system allows it.
 pub struct PtraceProcess {
     /// `None` once the child has been reaped.
     pid: Option<Pid>,
@@ -30,10 +30,20 @@ impl PtraceProcess {
     pub fn launch(program: &Path) -> io::Result<Self> {
         // A bare name would otherwise be looked up on PATH.
         let mut command = Command::new(std::fs::canonicalize(program)?);
+        // The transcript owns stdout; the debuggee's output goes to stderr.
+        command.stdout(io::stderr());
         // SAFETY: between fork and exec the hook only makes system calls.
         unsafe {
             command.pre_exec(|| {
-                personality::set(personality::get()? | Persona::ADDR_NO_RANDOMIZE)?;
+                // A sandbox may forbid this. The program still runs, with its
+                // stack at a different address each time; the transcript never
+                // shows addresses, so only a warning goes to stderr.
+                let persona = personality::get()
+                    .and_then(|persona| personality::set(persona | Persona::ADDR_NO_RANDOMIZE));
+                if persona.is_err() {
+                    const WARNING: &[u8] = b"warning: cannot disable address-space randomization\n";
+                    libc::write(libc::STDERR_FILENO, WARNING.as_ptr().cast(), WARNING.len());
+                }
                 ptrace::traceme()?;
                 Ok(())
             });

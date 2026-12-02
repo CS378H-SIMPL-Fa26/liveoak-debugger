@@ -42,7 +42,8 @@ pub enum Location {
     Address(u64),
 }
 
-/// An expression naming a value in the debuggee.
+/// An expression naming a value in the debuggee: gdb's C syntax, cut down to
+/// the forms the command set uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     /// A local or parameter name, or `this`.
@@ -51,11 +52,22 @@ pub enum Expr {
     Field(Box<Expr>, String),
     /// A register such as `$rax`, stored without the `$`.
     Register(String),
-    /// An address under `*(int*)`.
+    /// An integer literal.
     Int(i64),
-    /// `*(int*)((char*)<base> + <offset>)`, or `*(int*)<base>` with offset 0:
-    /// the 32-bit int at a byte offset from an address.
-    IntAt { base: Box<Expr>, offset: i64 },
+    /// `&<lvalue>`: where a name or field lives.
+    AddressOf(Box<Expr>),
+    /// `(char*)<expr>`: an address that `+` and `-` move by bytes.
+    BytePointer(Box<Expr>),
+    /// `<expr> + <expr>` or `<expr> - <expr>`.
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `*(int*)<expr>`: the 32-bit int at an address.
+    IntAt(Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
 }
 
 /// The value `set var` stores.

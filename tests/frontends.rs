@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Cursor};
 
-use liveoak_debugger::command::{Command, Expr, Literal, Location};
+use liveoak_debugger::command::{BinOp, Command, Expr, Literal, Location};
 use liveoak_debugger::frontend::parser::{parse_command, parse_expression, parse_value};
 use liveoak_debugger::frontend::{Executor, LineReader, PROMPT, run_batch, run_repl};
 use liveoak_debugger::transcript::{Event, Frame, SourceLoc, Value, write_event};
@@ -65,48 +65,61 @@ fn parses_every_graded_command_form() {
 
 #[test]
 fn expressions_preserve_spelling_and_parse_address_forms() {
+    fn name(name: &str) -> Box<Expr> {
+        Box::new(Expr::Name(name.into()))
+    }
+    fn int_at_offset(base: Expr, offset: i64) -> Expr {
+        Expr::IntAt(Box::new(Expr::Binary(
+            BinOp::Add,
+            Box::new(Expr::BytePointer(Box::new(base))),
+            Box::new(Expr::Int(offset)),
+        )))
+    }
     let expression = parse_expression("  *(int*)((char*)c + 16)  ").unwrap();
     assert_eq!(expression.text, "*(int*)((char*)c + 16)");
-    assert_eq!(
-        expression.expr,
-        Expr::IntAt {
-            base: Box::new(Expr::Name("c".into())),
-            offset: 16
-        }
-    );
+    assert_eq!(expression.expr, int_at_offset(Expr::Name("c".into()), 16));
     assert_eq!(
         parse_expression("* ( int * ) ( ( char * ) this.data + 8 )")
             .unwrap()
             .expr,
-        Expr::IntAt {
-            base: Box::new(Expr::Field(
-                Box::new(Expr::Name("this".into())),
-                "data".into()
-            )),
-            offset: 8
-        }
+        int_at_offset(Expr::Field(name("this"), "data".into()), 8)
     );
     assert_eq!(
         parse_expression("*(int*)((char*)$rbp + 0x10)")
             .unwrap()
             .expr,
-        Expr::IntAt {
-            base: Box::new(Expr::Register("rbp".into())),
-            offset: 16
-        }
+        int_at_offset(Expr::Register("rbp".into()), 16)
     );
     assert_eq!(
         parse_expression("*(int*)0x1000").unwrap().expr,
-        Expr::IntAt {
-            base: Box::new(Expr::Int(4096)),
-            offset: 0
-        }
+        Expr::IntAt(Box::new(Expr::Int(4096)))
     );
     assert_eq!(
         parse_expression("a.b.c").unwrap().expr,
-        Expr::Field(
-            Box::new(Expr::Field(Box::new(Expr::Name("a".into())), "b".into())),
-            "c".into()
+        Expr::Field(Box::new(Expr::Field(name("a"), "b".into())), "c".into())
+    );
+    assert_eq!(
+        parse_expression("(pos + neg)").unwrap().expr,
+        Expr::Binary(BinOp::Add, name("pos"), name("neg"))
+    );
+    assert_eq!(
+        parse_expression("a - b + 1").unwrap().expr,
+        Expr::Binary(
+            BinOp::Add,
+            Box::new(Expr::Binary(BinOp::Sub, name("a"), name("b"))),
+            Box::new(Expr::Int(1))
+        )
+    );
+    assert_eq!(
+        parse_expression("&s").unwrap().expr,
+        Expr::AddressOf(name("s"))
+    );
+    assert_eq!(
+        parse_expression("((char*)p + 24)").unwrap().expr,
+        Expr::Binary(
+            BinOp::Add,
+            Box::new(Expr::BytePointer(name("p"))),
+            Box::new(Expr::Int(24))
         )
     );
 }
@@ -152,22 +165,20 @@ fn rejects_malformed_commands_and_expressions_without_panicking() {
         "set var x = +1",
         "set var x = y",
         "set var x = $rax",
-        "print 5",
         "print -1",
         "print true",
         "print null",
-        "print (c)",
         "print (a.b).c",
         "print $rax.f",
-        "print *(int*)(c)",
-        "print *(int*)*(int*)p",
-        "print *(int*)((char*)c - 8)",
         "print *(int*)((char*)c + -8)",
         "print *(int*)((char*)c + 16).f",
-        "watch 5",
+        "print (char)c",
+        "print (c",
+        "print c +",
+        "print &",
+        "print c & d",
         "print *(int*)",
         "print 0xg",
-        "print c + 1",
         "continue now",
     ] {
         assert!(parse_command(input).is_err(), "accepted {input:?}");
@@ -232,7 +243,7 @@ fn batch_reproduces_the_spec_example_byte_for_byte() {
         concat!(
             "Breakpoint 1 at test_18.lo:19 (main)\n",
             "Hit breakpoint 1: test_18.lo:19\n",
-            "#0   main () at test_18.lo:19\n",
+            "#0  main () at test_18.lo:19\n",
             "c = null\n",
             "Stopped: test_18.lo:20\n",
             "c = circle@<heap> (radius = 4)\n",
@@ -412,9 +423,9 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             "Hit watchpoint 2: this.flag at test_18.lo:9\nOld value = false\nNew value = true\n",
             "No locals.\n",
             "n = Node@<heap> (flag = true, child = Leaf@<heap>)\n",
-            "s = \"a\\\"b\\n\\\\\"\n",
-            "#0   f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
-            "#10   main () at test_18.lo:9\n",
+            "s = \"a\"b\n\\\"\n",
+            "#0  f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
+            "#10  main () at test_18.lo:9\n",
             "$rax = -1\n"
         )
     );

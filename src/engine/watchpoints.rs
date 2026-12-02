@@ -1,6 +1,7 @@
-//! Fixed-address scalar watches, one hardware slot per user-visible record.
-use super::inspection::{self, ScalarLocation};
+//! Fixed-address memory watches, one hardware slot per user-visible record.
+use super::inspection::{self, MemoryLocation};
 use crate::arch;
+use crate::debug_info::DebugInfo;
 use crate::process::Process;
 use crate::transcript::Value;
 
@@ -22,8 +23,9 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Watch {
     pub number: u32,
     pub expression: String,
-    pub location: ScalarLocation,
+    pub location: MemoryLocation,
     pub value: Value,
+    pub bits: u64,
     pub slot: usize,
 }
 
@@ -34,19 +36,20 @@ pub(super) struct Watchpoints {
 }
 
 impl Watchpoints {
-    /// Watches the scalar at `location` in a free slot. A watch that fails
+    /// Watches the memory at `location` in a free slot. A watch that fails
     /// takes no slot and leaves the records as they were.
     pub fn add(
         &mut self,
         process: &mut impl Process,
+        debug: &DebugInfo,
         number: u32,
         expression: String,
-        location: ScalarLocation,
+        location: MemoryLocation,
     ) -> Result<()> {
         if !location.address.is_multiple_of(location.width() as u64) {
             return Err(Error::Alignment(location.width()));
         }
-        let value = location.read(process)?;
+        let value = location.read(process, debug)?;
         let slot = (0..arch::WATCH_SLOTS)
             .find(|&slot| !self.records.iter().any(|w| w.slot == slot))
             .ok_or(Error::Capacity)?;
@@ -62,7 +65,8 @@ impl Watchpoints {
             number,
             expression,
             location,
-            value,
+            bits: value.bits,
+            value: value.value,
             slot,
         });
         Ok(())
@@ -97,39 +101,48 @@ pub(super) struct Change {
 
 impl Watchpoints {
     /// Re-reads every watched value, all of them before updating any.
-    pub fn refresh(&mut self, process: &mut impl Process) -> Result<()> {
+    pub fn refresh(&mut self, process: &mut impl Process, debug: &DebugInfo) -> Result<()> {
         let values = self
             .records
             .iter()
-            .map(|w| w.location.read(process))
+            .map(|w| w.location.read(process, debug))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for (watch, value) in self.records.iter_mut().zip(values) {
-            watch.value = value;
+            watch.bits = value.bits;
+            watch.value = value.value;
         }
         Ok(())
     }
 
     /// The changes among the watches whose slots DR6 `status` reports hit,
     /// in number order. Reads every value before updating any.
-    pub fn hits(&mut self, process: &mut impl Process, status: u64) -> Result<Vec<Change>> {
+    pub fn hits(
+        &mut self,
+        process: &mut impl Process,
+        debug: &DebugInfo,
+        status: u64,
+    ) -> Result<Vec<Change>> {
         let hit = |watch: &Watch| arch::slot_hit(status, watch.slot);
         let values = self
             .records
             .iter()
             .filter(|watch| hit(watch))
-            .map(|watch| watch.location.read(process))
+            .map(|watch| watch.location.read(process, debug))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(self
             .records
             .iter_mut()
             .filter(|watch| hit(watch))
             .zip(values)
-            .filter(|(watch, value)| watch.value != *value)
-            .map(|(watch, value)| Change {
-                number: watch.number,
-                expression: watch.expression.clone(),
-                old: std::mem::replace(&mut watch.value, value.clone()),
-                new: value,
+            .filter(|(watch, value)| watch.bits != value.bits)
+            .map(|(watch, value)| {
+                watch.bits = value.bits;
+                Change {
+                    number: watch.number,
+                    expression: watch.expression.clone(),
+                    old: std::mem::replace(&mut watch.value, value.value.clone()),
+                    new: value.value,
+                }
             })
             .collect())
     }

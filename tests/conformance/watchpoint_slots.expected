@@ -7,7 +7,7 @@ Hardware watchpoint 5: box.c
 Breakpoint 6 at watchpoint_slots.lo:37 (main)
 Hit breakpoint 6: watchpoint_slots.lo:37
 Hardware watchpoint 7: box.d
-Hit watchpoint 2: local at watchpoint_slots.lo:38
+Hit watchpoint 2: local at watchpoint_slots.lo:39
 Old value = 1
 New value = 10
 Hit watchpoint 3: box.a at watchpoint_slots.lo:10

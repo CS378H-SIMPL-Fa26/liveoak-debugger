@@ -1,0 +1,23 @@
+class Node(Node peer; Node owner;) [
+  Node() { peer = null; owner = null; }
+] {
+  void link(Node value) { peer = value; }
+  void own(Node value) { owner = value; }
+}
+
+class Main() {
+  int main() {
+    Node root;
+    Node first;
+    Node second;
+    Node value;
+    root = new Node();
+    first = new Node();
+    second = new Node();
+    value = new Node();
+    root.link(first);
+    root.link(second);
+    first.own(value);
+    return 0;
+  }
+}

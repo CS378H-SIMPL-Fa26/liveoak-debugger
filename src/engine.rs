@@ -157,10 +157,15 @@ impl<P: Process> Engine<P> {
                 Ok(vec![])
             }
             Command::Watch(expression) => {
-                let location = self.inspect()?.scalar_location(&expression.expr)?;
+                let location = self.inspect()?.memory_location(&expression.expr)?;
                 let number = self.next_number;
-                self.watches
-                    .add(&mut self.process, number, expression.text.clone(), location)?;
+                self.watches.add(
+                    &mut self.process,
+                    &self.debug,
+                    number,
+                    expression.text.clone(),
+                    location,
+                )?;
                 self.next_number += 1;
                 Ok(vec![Event::WatchpointSet {
                     n: number,
@@ -179,9 +184,9 @@ impl<P: Process> Engine<P> {
             }]),
             Command::SetVar { lvalue, value } => {
                 self.inspect()?.assign(&lvalue.expr, *value)?;
-                // As in gdb, a debugger write is not a hit; the watch compares
-                // later writes against the value it wrote.
-                self.watches.refresh(&mut self.process)?;
+                // As in gdb, a debugger write is not a hit; the watches compare
+                // later writes against what it wrote, and show it as old.
+                self.watches.refresh(&mut self.process, &self.debug)?;
                 Ok(vec![])
             }
         }
@@ -298,7 +303,7 @@ impl<P: Process> Engine<P> {
         if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && !self.watches.records.is_empty()
         {
             let status = self.process.debug_reg(arch::DR_STATUS)?;
-            result.changes = self.watches.hits(&mut self.process, status)?;
+            result.changes = self.watches.hits(&mut self.process, &self.debug, status)?;
             result.unchanged_watch = stop == Stop::HardwareTrap && result.changes.is_empty();
         }
         Ok(result)
@@ -430,15 +435,17 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
         if !result.changes.is_empty() {
-            // A data trap leaves RIP after the store. Its preceding byte is
-            // inside the writing instruction. A breakpoint uses the actual RIP.
+            // A data trap stops after the store; like gdb, report the line
+            // there, which a store that ends a statement leaves for the next.
+            // A store the runtime made for LiveOak code reports where that
+            // code resumes. A breakpoint there is reported too, after them.
             let pc = self.process.regs()?.rip;
-            let write_pc = pc.checked_sub(1).ok_or(Error::NoLineInfo(pc))?;
+            let resume = self.inspect()?.resume_pc()?;
             let write_loc = self
                 .debug
                 .lines
-                .line_of(write_pc)
-                .ok_or(Error::NoLineInfo(write_pc))?;
+                .line_of(resume)
+                .ok_or(Error::NoLineInfo(resume))?;
             let mut events: Vec<Event> = result
                 .changes
                 .into_iter()

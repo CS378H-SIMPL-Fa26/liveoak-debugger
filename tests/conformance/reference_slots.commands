@@ -1,0 +1,17 @@
+break reference_slots.lo:17
+run
+watch c
+watch count
+watch c
+watch c
+delete 4
+watch c
+continue
+continue
+continue
+delete 2
+delete 5
+delete 6
+continue
+delete 3
+continue

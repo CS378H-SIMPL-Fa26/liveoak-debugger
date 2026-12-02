@@ -72,3 +72,39 @@ exit
 - `transcript::write_event` is the sole event-to-text printer. The engine
   supplies base file names, a `Value::Ref` for each object held in a field,
   and a `Value::HeapRef` for each non-null reference argument in a backtrace.
+
+## Memory watch semantics
+
+`watch` accepts integer, boolean, Object and String memory locations, including
+parameters, globals supported by the resolver, and nested fields. Each watch
+resolves its address once, as gdb's `watch -l` does, and consumes one of four
+hardware slots: it keeps watching that slot when an intermediate reference in
+the expression changes, where gdb's plain `watch` would move to the new object.
+Integers use four bytes, booleans one, and references eight; natural alignment
+is required. Register-based memory expressions remain supported; direct register
+watches do not. Reference assignment through `set var` remains unsupported.
+
+A write is reported only when it changes the slot. A reference is compared by
+pointer: a different pointer reports even if the objects or strings print
+identically, and neither a same-pointer write nor a change inside the object
+reports. Watches do not follow moving GC or frame lifetimes; delete stack watches
+before returning.
+
+A hit names the line of the instruction after the store, as gdb does, so a store
+that ends a statement reports the next statement's line. A store the runtime makes
+for LiveOak code, such as a reference field written by the GC write barrier,
+reports the line LiveOak code returns to. A breakpoint on the same instruction is
+reported after the watches.
+
+Old and new values are snapshots, printed like `print`: null, an object's dynamic
+class and fields, or a String's contents. The old value is the one read when the
+watch was set, at its last report, or at the last `set var`, which a debugger
+write does not report. It is never re-read through the old pointer, so a change
+inside the object since then is not shown in it.
+
+A readable reference slot whose pointee cannot be decoded is accepted and displays
+`<reference cannot be rendered>`. Pointer changes still report, including changes
+between two such unavailable values. Failure to read the slot itself is an error:
+installation creates no watch, and a `set var` refresh or a hit commits no
+snapshots unless every slot read succeeds; a failed hit read leaves the process
+stopped.

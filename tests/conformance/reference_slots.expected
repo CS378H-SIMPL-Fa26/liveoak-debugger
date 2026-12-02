@@ -1,0 +1,38 @@
+Breakpoint 1 at reference_slots.lo:17 (main)
+Hit breakpoint 1: reference_slots.lo:17
+Hardware watchpoint 2: c
+Hardware watchpoint 3: count
+Hardware watchpoint 4: c
+Hardware watchpoint 5: c
+Hardware watchpoint 6: c
+Hit watchpoint 2: c at reference_slots.lo:19
+Old value = null
+New value = Box@<heap> (n = 7)
+Hit watchpoint 5: c at reference_slots.lo:19
+Old value = null
+New value = Box@<heap> (n = 7)
+Hit watchpoint 6: c at reference_slots.lo:19
+Old value = null
+New value = Box@<heap> (n = 7)
+Hit watchpoint 2: c at reference_slots.lo:21
+Old value = Box@<heap> (n = 7)
+New value = Box@<heap> (n = 7)
+Hit watchpoint 5: c at reference_slots.lo:21
+Old value = Box@<heap> (n = 7)
+New value = Box@<heap> (n = 7)
+Hit watchpoint 6: c at reference_slots.lo:21
+Old value = Box@<heap> (n = 7)
+New value = Box@<heap> (n = 7)
+Hit watchpoint 2: c at reference_slots.lo:22
+Old value = Box@<heap> (n = 7)
+New value = null
+Hit watchpoint 5: c at reference_slots.lo:22
+Old value = Box@<heap> (n = 7)
+New value = null
+Hit watchpoint 6: c at reference_slots.lo:22
+Old value = Box@<heap> (n = 7)
+New value = null
+Hit watchpoint 3: count at reference_slots.lo:23
+Old value = 0
+New value = 1
+Debuggee exited with code 1

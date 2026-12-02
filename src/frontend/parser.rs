@@ -1,6 +1,6 @@
 //! Shared, syntax-only parser for script and interactive commands.
 
-use crate::command::{Command, Expr, Expression, Literal, Location};
+use crate::command::{BinOp, Command, Expr, Expression, Literal, Location};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -138,7 +138,7 @@ fn tokenize(text: &str) -> Result<Vec<Token>> {
                 number.push(chars.next().unwrap());
             }
             Token::Number(number)
-        } else if "().$*+-".contains(c) {
+        } else if "().$*+-&".contains(c) {
             Token::Symbol(c)
         } else {
             return Err(error("unexpected character in expression"));
@@ -149,7 +149,8 @@ fn tokenize(text: &str) -> Result<Vec<Token>> {
 }
 
 /// Parse an `<expr>`: a local or parameter name with any `.field`s, a
-/// `$register`, or an address form such as `*(int*)((char*)c + 16)`. The
+/// `$register`, an integer, `&`, `(char*)` and `*(int*)` forms, and `+` and
+/// `-` between them, as in `*(int*)((char*)c + 16)` or `(a + b)`. The
 /// original spelling is kept for the transcript.
 pub fn parse_expression(text: &str) -> Result<Expression> {
     let text = text.trim();
@@ -168,6 +169,7 @@ fn parse_with<T>(text: &str, rule: fn(&mut ExprParser) -> Result<T>) -> Result<T
     let mut parser = ExprParser {
         tokens: tokenize(text)?,
         pos: 0,
+        depth: 0,
     };
     let parsed = rule(&mut parser)?;
     if parser.pos != parser.tokens.len() {
@@ -176,9 +178,13 @@ fn parse_with<T>(text: &str, rule: fn(&mut ExprParser) -> Result<T>) -> Result<T
     Ok(parsed)
 }
 
+/// How deeply parentheses and prefix operators may nest.
+const MAX_DEPTH: usize = 32;
+
 struct ExprParser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl ExprParser {
@@ -245,24 +251,64 @@ impl ExprParser {
         let negative = self.symbol('-');
         Ok(Literal::Int(Self::signed(self.number()?, negative)?))
     }
+    /// `<unary> (('+' | '-') <unary>)*`, left to right.
     fn expr(&mut self) -> Result<Expr> {
-        if self.symbol('*') {
-            self.int_at()
-        } else {
-            self.base(false)
+        let mut left = self.unary()?;
+        loop {
+            let op = if self.symbol('+') {
+                BinOp::Add
+            } else if self.symbol('-') {
+                BinOp::Sub
+            } else {
+                return Ok(left);
+            };
+            left = Expr::Binary(op, Box::new(left), Box::new(self.unary()?));
         }
     }
-    /// A name with any `.field`s, or a `$register`; an address literal too
-    /// when `address` is set.
-    fn base(&mut self, address: bool) -> Result<Expr> {
+    fn unary(&mut self) -> Result<Expr> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(error("expression is nested too deeply"));
+        }
+        let expr = self.unary_inner();
+        self.depth -= 1;
+        expr
+    }
+    fn unary_inner(&mut self) -> Result<Expr> {
+        if self.symbol('*') {
+            self.cast("int")?;
+            return Ok(Expr::IntAt(Box::new(self.unary()?)));
+        }
+        if self.symbol('&') {
+            return Ok(Expr::AddressOf(Box::new(self.unary()?)));
+        }
+        if self.peek() == Some(&Token::Symbol('(')) {
+            if self.tokens.get(self.pos + 1) == Some(&Token::Name("char".into())) {
+                self.cast("char")?;
+                return Ok(Expr::BytePointer(Box::new(self.unary()?)));
+            }
+            self.pos += 1;
+            let inner = self.expr()?;
+            self.expect(')')?;
+            return Ok(inner);
+        }
+        self.primary()
+    }
+    /// `(<name>*)`
+    fn cast(&mut self, name: &str) -> Result<()> {
+        self.expect('(')?;
+        self.type_name(name)?;
+        self.expect('*')?;
+        self.expect(')')
+    }
+    /// A name with any `.field`s, a `$register` or an integer.
+    fn primary(&mut self) -> Result<Expr> {
         match self.peek() {
             Some(Token::Symbol('$')) => {
                 self.pos += 1;
                 Ok(Expr::Register(self.name()?))
             }
-            Some(Token::Number(_)) if address => {
-                Ok(Expr::Int(Self::signed(self.number()?, false)?))
-            }
+            Some(Token::Number(_)) => Ok(Expr::Int(Self::signed(self.number()?, false)?)),
             Some(Token::Name(name)) if !matches!(name.as_str(), "true" | "false" | "null") => {
                 let mut place = Expr::Name(self.name()?);
                 while self.symbol('.') {
@@ -270,31 +316,9 @@ impl ExprParser {
                 }
                 Ok(place)
             }
-            _ => Err(error("expected a name, field, register or address form")),
+            _ => Err(error(
+                "expected a name, field, register, integer or address form",
+            )),
         }
-    }
-    /// The rest of `*(int*)<base>` or `*(int*)((char*)<base> + <offset>)`.
-    fn int_at(&mut self) -> Result<Expr> {
-        self.expect('(')?;
-        self.type_name("int")?;
-        self.expect('*')?;
-        self.expect(')')?;
-        let (base, offset) = if self.symbol('(') {
-            self.expect('(')?;
-            self.type_name("char")?;
-            self.expect('*')?;
-            self.expect(')')?;
-            let base = self.base(true)?;
-            self.expect('+')?;
-            let offset = Self::signed(self.number()?, false)?;
-            self.expect(')')?;
-            (base, offset)
-        } else {
-            (self.base(true)?, 0)
-        };
-        Ok(Expr::IntAt {
-            base: Box::new(base),
-            offset,
-        })
     }
 }

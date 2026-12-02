@@ -28,7 +28,7 @@ fn next_stops_on_the_watched_write_inside_the_callee() {
             "Breakpoint 1 at watchpoints.lo:21 (main)\n",
             "Hit breakpoint 1: watchpoints.lo:21\n",
             "Hardware watchpoint 2: c.n\n",
-            "Hit watchpoint 2: c.n at watchpoints.lo:8\nOld value = 0\nNew value = 1\n",
+            "Hit watchpoint 2: c.n at watchpoints.lo:9\nOld value = 0\nNew value = 1\n",
             "Debuggee exited with code 2\n"
         )
     );
@@ -51,7 +51,7 @@ fn a_watch_hit_at_a_breakpoint_reports_both() {
             "Hit breakpoint 1: watchpoints.lo:21\n",
             "Hardware watchpoint 2: c.n\n",
             "Breakpoint 3 at watchpoints.lo:9 (bump)\n",
-            "Hit watchpoint 2: c.n at watchpoints.lo:8\nOld value = 0\nNew value = 1\n",
+            "Hit watchpoint 2: c.n at watchpoints.lo:9\nOld value = 0\nNew value = 1\n",
             "Hit breakpoint 3: watchpoints.lo:9\n",
             "Hit breakpoint 3: watchpoints.lo:9\n",
             "Debuggee exited with code 2\n"

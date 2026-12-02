@@ -21,14 +21,15 @@ pub enum Value {
     /// An `int`, or a register.
     Int(i64),
     Bool(bool),
-    /// A `String`, by contents.
+    /// A `String`, by its contents, unescaped.
     Str(String),
     /// A null reference.
     Null,
     /// A non-null reference whose address and class are elided in a backtrace.
     HeapRef,
     /// An object with its dynamic class and fields. A field that holds an
-    /// object is a [`Value::Ref`], never a nested `Object`.
+    /// object is a [`Value::Ref`], never a nested `Object`; one that holds a
+    /// String is a [`Value::Str`].
     Object {
         class: String,
         fields: Vec<(String, Value)>,
@@ -101,23 +102,10 @@ impl fmt::Display for Value {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Null => f.write_str("null"),
             Self::HeapRef => f.write_str("<heap>"),
-            Self::Str(s) => {
-                f.write_str("\"")?;
-                for c in s.chars() {
-                    match c {
-                        '"' => f.write_str("\\\"")?,
-                        '\\' => f.write_str("\\\\")?,
-                        '\n' => f.write_str("\\n")?,
-                        '\r' => f.write_str("\\r")?,
-                        '\t' => f.write_str("\\t")?,
-                        '\0' => f.write_str("\\0")?,
-                        _ => write!(f, "{c}")?,
-                    }
-                }
-                f.write_str("\"")
-            }
+            Self::Str(s) => write!(f, "\"{s}\""),
             Self::Ref { class } => write!(f, "{class}@<heap>"),
             Self::Unavailable(why) => write!(f, "<{why}>"),
+            Self::Object { class, fields } if fields.is_empty() => write!(f, "{class}@<heap>"),
             Self::Object { class, fields } => {
                 write!(f, "{class}@<heap> (")?;
                 for (i, (name, value)) in fields.iter().enumerate() {
@@ -156,7 +144,7 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
         Event::StoppedBySignal(signal) => writeln!(out, "Stopped by signal {signal}"),
         Event::Backtrace(frames) => {
             for frame in frames {
-                write!(out, "#{}   {} (", frame.index, frame.function)?;
+                write!(out, "#{}  {} (", frame.index, frame.function)?;
                 for (i, (name, value)) in frame.args.iter().enumerate() {
                     if i > 0 {
                         write!(out, ", ")?;

@@ -1,15 +1,15 @@
 Breakpoint 1 at mutual_backtrace.lo:5 (even)
 Breakpoint 2 at mutual_backtrace.lo:21 (main)
 Hit breakpoint 1: mutual_backtrace.lo:5
-#0   even (n=0, tag=14) at mutual_backtrace.lo:5
-#1   odd (n=1, tag=13) at mutual_backtrace.lo:14
-#2   even (n=2, tag=12) at mutual_backtrace.lo:7
-#3   odd (n=3, tag=11) at mutual_backtrace.lo:14
-#4   even (n=4, tag=10) at mutual_backtrace.lo:7
-#5   main () at mutual_backtrace.lo:20
+#0  even (n=0, tag=14) at mutual_backtrace.lo:5
+#1  odd (n=1, tag=13) at mutual_backtrace.lo:14
+#2  even (n=2, tag=12) at mutual_backtrace.lo:7
+#3  odd (n=3, tag=11) at mutual_backtrace.lo:14
+#4  even (n=4, tag=10) at mutual_backtrace.lo:7
+#5  main () at mutual_backtrace.lo:20
 n = 0
 tag = 14
 Hit breakpoint 2: mutual_backtrace.lo:21
-#0   main () at mutual_backtrace.lo:21
+#0  main () at mutual_backtrace.lo:21
 result = 14
 Debuggee exited with code 14

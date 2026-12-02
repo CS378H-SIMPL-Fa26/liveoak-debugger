@@ -1,0 +1,19 @@
+class Box() [
+  Box() { ; }
+] {}
+
+class Main() {
+  int replace(Box p, Box q) {
+    p = q;
+    p = p;
+    p = null;
+    return 0;
+  }
+  int main() {
+    Box a;
+    Box b;
+    a = new Box();
+    b = new Box();
+    return this.replace(a, b);
+  }
+}

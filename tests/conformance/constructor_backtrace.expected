@@ -1,8 +1,8 @@
 Breakpoint 1 at constructor_backtrace.lo:3 (Item)
 Hit breakpoint 1: constructor_backtrace.lo:3
-#0   Item (requested=23) at constructor_backtrace.lo:3
-#1   build (seed=17) at constructor_backtrace.lo:12
-#2   main () at constructor_backtrace.lo:18
+#0  Item (requested=23) at constructor_backtrace.lo:3
+#1  build (seed=17) at constructor_backtrace.lo:12
+#2  main () at constructor_backtrace.lo:18
 requested = 23
 No locals.
 Debuggee exited with code 23
