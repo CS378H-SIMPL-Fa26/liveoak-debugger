@@ -113,14 +113,9 @@ impl MemoryLocation {
             MemoryKind::Bool => Value::Bool(bytes[0] != 0),
             MemoryKind::Reference => {
                 let pointer = u64::from_le_bytes(bytes);
-                // Rendering needs types and memory, but no current frame or registers.
-                let value = Inspection {
-                    process,
-                    debug,
-                    regs: Regs::default(),
-                }
-                .read_reference(pointer)
-                .unwrap_or_else(|_| Value::Unavailable("reference cannot be rendered".into()));
+                let value = ValueReader { process, debug }
+                    .read_reference(pointer)
+                    .unwrap_or_else(|_| Value::Unavailable("reference cannot be rendered".into()));
                 return Ok(Snapshot {
                     comparison: Comparison::Pointer(pointer),
                     value,
@@ -167,7 +162,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         locals
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
-                    .and_then(|place| self.read_value(place))
+                    .and_then(|place| self.values().read_value(place))
                     .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 Ok((variable.name.clone(), value))
             })
@@ -235,7 +230,7 @@ impl<'a, P: Process> Inspection<'a, P> {
                 let address = cfa
                     .checked_add_signed(offset)
                     .ok_or(Error::AddressOverflow)?;
-                self.read_pointer(address).map(Some)
+                self.values().read_pointer(address).map(Some)
             }
             RegisterRule::SameValue => Ok(Some(current)),
             RegisterRule::Undefined => Ok(None),
@@ -250,12 +245,12 @@ impl<'a, P: Process> Inspection<'a, P> {
             .filter(|variable| variable.parameter && variable.name != "this")
             .map(|variable| {
                 let value = Self::variable_place(variable, || Ok(cfa))
-                    .and_then(|place| match self.ty(place)? {
-                        Type::Reference => Ok(match self.read_pointer(place.address)? {
+                    .and_then(|place| match self.values().ty(place)? {
+                        Type::Reference => Ok(match self.values().read_pointer(place.address)? {
                             0 => Value::Null,
                             _ => Value::HeapRef,
                         }),
-                        _ => self.read_field(place),
+                        _ => self.values().read_field(place),
                     })
                     .unwrap_or_else(|error| Value::Unavailable(format!("error: {error}")));
                 (variable.name.clone(), value)
@@ -267,13 +262,13 @@ impl<'a, P: Process> Inspection<'a, P> {
         match expr {
             Expr::Name(_) | Expr::Field(..) => {
                 let place = self.resolve(expr)?;
-                self.read_value(place)
+                self.values().read_value(place)
             }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::IntAt { base, offset } => {
                 let address = self.int_address(base, *offset)?;
-                self.read_int(address)
+                self.values().read_int(address)
             }
         }
     }
@@ -294,7 +289,7 @@ impl<'a, P: Process> Inspection<'a, P> {
     /// first word, and an `*(int*)` form gives the int it reads.
     pub fn examine(&mut self, expr: &Expr) -> Result<Value> {
         let address = self.address(expr)?;
-        self.read_int(address)
+        self.values().read_int(address)
     }
 
     pub fn assign(&mut self, destination: &Expr, value: Literal) -> Result<()> {
@@ -324,7 +319,7 @@ impl<'a, P: Process> Inspection<'a, P> {
         Ok(Some(match expr {
             Expr::Name(_) | Expr::Field(..) => {
                 let place = self.resolve(expr)?;
-                (place.address, self.ty(place)?)
+                (place.address, self.values().ty(place)?)
             }
             Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
             Expr::Register(_) | Expr::Int(_) => return Ok(None),
@@ -392,12 +387,13 @@ impl<'a, P: Process> Inspection<'a, P> {
             }
             Expr::Field(base, field) => {
                 let place = self.resolve(base)?;
-                if !matches!(self.ty(place)?, Type::Reference) {
+                if !matches!(self.values().ty(place)?, Type::Reference) {
                     return Err(Error::NotReference);
                 }
-                let object = self.read_pointer(place.address)?;
-                let class = self.class_name(object)?;
+                let object = self.values().read_pointer(place.address)?;
+                let class = self.values().class_name(object)?;
                 let member = self
+                    .values()
                     .fields(&class)?
                     .into_iter()
                     .find(|member| member.name == *field)
@@ -425,16 +421,16 @@ impl<'a, P: Process> Inspection<'a, P> {
             Expr::Int(value) => Ok(*value as u64),
             Expr::Name(_) | Expr::Field(..) => {
                 let place = self.resolve(expr)?;
-                match self.ty(place)? {
-                    Type::Reference => self.read_pointer(place.address),
-                    Type::Int => Ok(i32::from_le_bytes(self.read(place.address)?) as u64),
-                    Type::Bool => Ok(u64::from(self.read::<1>(place.address)?[0])),
+                match self.values().ty(place)? {
+                    Type::Reference => self.values().read_pointer(place.address),
+                    Type::Int => Ok(i32::from_le_bytes(self.values().read(place.address)?) as u64),
+                    Type::Bool => Ok(u64::from(self.values().read::<1>(place.address)?[0])),
                     Type::Class { .. } => Err(Error::NotAddress),
                 }
             }
             Expr::IntAt { base, offset } => {
                 let address = self.int_address(base, *offset)?;
-                Ok(i32::from_le_bytes(self.read(address)?) as u64)
+                Ok(i32::from_le_bytes(self.values().read(address)?) as u64)
             }
         }
     }
@@ -446,11 +442,27 @@ impl<'a, P: Process> Inspection<'a, P> {
             .ok_or(Error::AddressOverflow)
     }
 
-    fn ty(&self, place: Place) -> Result<&'a Type> {
+    fn values(&mut self) -> ValueReader<'_, 'a, P> {
+        ValueReader {
+            process: self.process,
+            debug: self.debug,
+        }
+    }
+}
+
+/// Typed memory decoding shared by inspection and fixed-address watch snapshots.
+/// No frame or register context is needed to render a resolved value.
+struct ValueReader<'p, 'd, P> {
+    process: &'p mut P,
+    debug: &'d DebugInfo,
+}
+
+impl<'d, P: Process> ValueReader<'_, 'd, P> {
+    fn ty(&self, place: Place) -> Result<&'d Type> {
         self.debug.types.get(place.ty).ok_or(Error::UnsupportedType)
     }
 
-    fn fields(&self, class: &str) -> Result<Vec<&'a Field>> {
+    fn fields(&self, class: &str) -> Result<Vec<&'d Field>> {
         self.debug
             .types
             .fields(class)
