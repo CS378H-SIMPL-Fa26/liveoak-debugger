@@ -1,0 +1,25 @@
+class Box(int n;) [
+  Box() { n = 7; }
+] {
+  void change() { n = 9; }
+}
+
+class Main() {
+  int main() {
+    Box a;
+    Box b;
+    Box c;
+    int count;
+    a = new Box();
+    b = new Box();
+    c = null;
+    count = 0;
+    c = a;
+    c = c;
+    a.change();
+    c = b;
+    c = null;
+    count = 1;
+    return count;
+  }
+}

@@ -1,0 +1,9 @@
+break reference_fields.lo:19
+run
+watch root.peer.owner
+watch root.peer
+continue
+continue
+delete 2
+delete 3
+continue

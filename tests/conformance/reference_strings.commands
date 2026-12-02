@@ -1,0 +1,8 @@
+break reference_strings.lo:11
+run
+watch text
+continue
+continue
+continue
+delete 2
+continue
