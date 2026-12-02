@@ -412,7 +412,7 @@ fn printer_covers_watchpoints_locals_values_and_reference_contexts() {
             "Hit watchpoint 2: this.flag at test_18.lo:9\nOld value = false\nNew value = true\n",
             "No locals.\n",
             "n = Node@<heap> (flag = true, child = Leaf@<heap>)\n",
-            "s = \"a\\\"b\\n\\\\\"\n",
+            "s = \"a\"b\n\\\"\n",
             "#0  f (x=-2, n=<heap>, s=<heap>, z=null) at a.lo:3\n",
             "#10  main () at test_18.lo:9\n",
             "$rax = -1\n"

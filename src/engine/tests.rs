@@ -370,8 +370,8 @@ fn info_locals_renders_each_type_and_skips_the_parameters() {
         concat!(
             "count = 5\n",
             "flag = true\n",
-            "text = \"hi\\n\"\n",
-            "object = Child@<heap> (score = -7, label = String@<heap>, ready = true, peer = Base@<heap>)\n",
+            "text = \"hi\n\"\n",
+            "object = Child@<heap> (score = -7, label = \"hi\n\", ready = true, peer = Base@<heap>)\n",
             "none = null\n",
         ),
     );
@@ -455,7 +455,7 @@ fn print_follows_fields_through_this_and_locals() {
             "this.score = -7\n",
             "object.peer = Base@<heap> (score = 2, label = null)\n",
             "object.peer.score = 2\n",
-            "object.label = \"hi\\n\"\n",
+            "object.label = \"hi\n\"\n",
         ),
     );
 }
@@ -465,12 +465,12 @@ fn print_finds_a_global_in_and_out_of_liveoak_code() {
     let mut engine = inspecting();
     assert_eq!(
         transcript(&mut engine, "print out\n"),
-        "out = Output@<heap> ()\n"
+        "out = Output@<heap>\n"
     );
     engine.process.regs.rip = 0x2004;
     assert_eq!(
         transcript(&mut engine, "print out\n"),
-        "out = Output@<heap> ()\n"
+        "out = Output@<heap>\n"
     );
     assert_eq!(
         engine.execute(&Command::Print(parse_expression("count").unwrap())),

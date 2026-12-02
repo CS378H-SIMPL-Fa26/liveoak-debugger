@@ -487,8 +487,7 @@ impl<'d, P: Process> ValueReader<'_, 'd, P> {
         }
         let class = self.class_name(object)?;
         if class == "String" {
-            let len = self.read_len_at(object, STRING_LEN)?;
-            return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));
+            return self.read_string(object);
         }
         let fields = self
             .fields(&class)?
@@ -504,20 +503,26 @@ impl<'d, P: Process> ValueReader<'_, 'd, P> {
         Ok(Value::Object { class, fields })
     }
 
-    /// What `place` holds, as an object's fields show it: an object, a
-    /// String among them, by its class alone.
+    /// What `place` holds, as an object's fields show it: an object by its
+    /// class alone, and a String by its contents.
     fn read_field(&mut self, place: Place) -> Result<Value> {
         match self.ty(place)? {
             Type::Int => self.read_int(place.address),
             Type::Bool => Ok(Value::Bool(self.read::<1>(place.address)?[0] != 0)),
             Type::Reference => match self.read_pointer(place.address)? {
                 0 => Ok(Value::Null),
-                object => Ok(Value::Ref {
-                    class: self.class_name(object)?,
-                }),
+                object => match self.class_name(object)? {
+                    class if class == "String" => self.read_string(object),
+                    class => Ok(Value::Ref { class }),
+                },
             },
             Type::Class { .. } => Err(Error::UnsupportedType),
         }
+    }
+
+    fn read_string(&mut self, object: u64) -> Result<Value> {
+        let len = self.read_len_at(object, STRING_LEN)?;
+        Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?))
     }
 
     fn class_name(&mut self, object: u64) -> Result<String> {
