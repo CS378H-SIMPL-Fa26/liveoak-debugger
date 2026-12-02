@@ -156,7 +156,7 @@ pub fn write_event(out: &mut impl Write, event: &Event) -> io::Result<()> {
         Event::StoppedBySignal(signal) => writeln!(out, "Stopped by signal {signal}"),
         Event::Backtrace(frames) => {
             for frame in frames {
-                write!(out, "#{} {} (", frame.index, frame.function)?;
+                write!(out, "#{}   {} (", frame.index, frame.function)?;
                 for (i, (name, value)) in frame.args.iter().enumerate() {
                     if i > 0 {
                         write!(out, ", ")?;

@@ -1,0 +1,5 @@
+break invalid_command.lo:5
+run
+print n
+bogus_command
+continue

@@ -1,0 +1,19 @@
+class Box(int count;) [
+  Box(int initial) {
+    count = initial;
+  }
+] {
+  int get() {
+    return count;
+  }
+}
+
+class Main() {
+  int main() {
+    Box box;
+    int result;
+    box = new Box(3);
+    result = box.get();
+    return (0 - result);
+  }
+}

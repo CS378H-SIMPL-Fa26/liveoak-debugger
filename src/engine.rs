@@ -430,22 +430,28 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
         if !result.changes.is_empty() {
-            // A data trap stops after the store; like gdb, report where. If a
-            // breakpoint is there, gdb reports it as hit too, after the watches.
+            // A data trap leaves RIP after the store. Its preceding byte is
+            // inside the writing instruction. A breakpoint uses the actual RIP.
             let pc = self.process.regs()?.rip;
-            let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
+            let write_pc = pc.checked_sub(1).ok_or(Error::NoLineInfo(pc))?;
+            let write_loc = self
+                .debug
+                .lines
+                .line_of(write_pc)
+                .ok_or(Error::NoLineInfo(write_pc))?;
             let mut events: Vec<Event> = result
                 .changes
                 .into_iter()
                 .map(|change| Event::WatchpointHit {
                     n: change.number,
                     expr: change.expression,
-                    loc: loc.clone(),
+                    loc: write_loc.clone(),
                     old: change.old,
                     new: change.new,
                 })
                 .collect();
             if let Some(n) = self.breakpoints.user_at(pc) {
+                let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
                 events.push(Event::BreakpointHit { n, loc });
             }
             return Ok(events);

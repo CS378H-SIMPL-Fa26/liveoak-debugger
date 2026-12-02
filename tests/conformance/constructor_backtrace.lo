@@ -1,0 +1,21 @@
+class Item(int size;) [
+  Item(int requested) {
+    size = requested;
+  }
+] {
+  int get() { return size; }
+}
+
+class Main() {
+  Item build(int seed) {
+    Item item;
+    item = new Item((seed + 6));
+    return item;
+  }
+
+  int main() {
+    Item item;
+    item = this.build(17);
+    return item.get();
+  }
+}

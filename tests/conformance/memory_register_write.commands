@@ -1,0 +1,10 @@
+break memory_register_write.lo:16
+break memory_register_write.lo:17
+run
+print box.count
+set var box.count = -7
+print box.count
+continue
+print result
+set var $rax = 123456
+print $rax

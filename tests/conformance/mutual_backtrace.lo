@@ -1,0 +1,23 @@
+class Main() {
+  int even(int n, int tag) {
+    int result;
+    if ((n = 0)) {
+      return tag;
+    } else {
+      result = this.odd((n - 1), (tag + 1));
+      return result;
+    }
+  }
+
+  int odd(int n, int tag) {
+    int result;
+    result = this.even((n - 1), (tag + 1));
+    return result;
+  }
+
+  int main() {
+    int result;
+    result = this.even(4, 10);
+    return result;
+  }
+}

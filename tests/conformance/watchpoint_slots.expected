@@ -1,0 +1,22 @@
+Breakpoint 1 at watchpoint_slots.lo:36 (main)
+Hit breakpoint 1: watchpoint_slots.lo:36
+Hardware watchpoint 2: local
+Hardware watchpoint 3: box.a
+Hardware watchpoint 4: box.b
+Hardware watchpoint 5: box.c
+Breakpoint 6 at watchpoint_slots.lo:37 (main)
+Hit breakpoint 6: watchpoint_slots.lo:37
+Hardware watchpoint 7: box.d
+Hit watchpoint 2: local at watchpoint_slots.lo:38
+Old value = 1
+New value = 10
+Hit watchpoint 3: box.a at watchpoint_slots.lo:10
+Old value = 2
+New value = 20
+Hit watchpoint 5: box.c at watchpoint_slots.lo:18
+Old value = 4
+New value = 40
+Hit watchpoint 7: box.d at watchpoint_slots.lo:22
+Old value = 5
+New value = 50
+Debuggee exited with code 60

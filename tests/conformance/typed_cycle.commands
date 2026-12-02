@@ -1,0 +1,8 @@
+break typed_cycle.lo:24
+run
+print amount
+print flag
+print message
+print missing
+print node
+continue

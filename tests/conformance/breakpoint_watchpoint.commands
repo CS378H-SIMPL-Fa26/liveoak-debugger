@@ -1,0 +1,11 @@
+break breakpoint_watchpoint.lo:19
+break breakpoint_watchpoint.lo:20
+run
+print box.count
+watch box.count
+continue
+continue
+print box.count
+continue
+delete 3
+continue

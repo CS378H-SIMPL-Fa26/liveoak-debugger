@@ -1,0 +1,14 @@
+Breakpoint 1 at breakpoint_watchpoint.lo:19 (main)
+Breakpoint 2 at breakpoint_watchpoint.lo:20 (main)
+Hit breakpoint 1: breakpoint_watchpoint.lo:19
+box.count = 10
+Hardware watchpoint 3: box.count
+Hit watchpoint 3: box.count at breakpoint_watchpoint.lo:7
+Old value = 10
+New value = 11
+Hit breakpoint 2: breakpoint_watchpoint.lo:20
+box.count = 11
+Hit watchpoint 3: box.count at breakpoint_watchpoint.lo:7
+Old value = 11
+New value = 12
+Debuggee exited with code 12

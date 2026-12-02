@@ -1,0 +1,18 @@
+Breakpoint 1 at recursive_next.lo:16 (main)
+Breakpoint 2 at recursive_next.lo:17 (main)
+Breakpoint 3 at recursive_next.lo:18 (main)
+Hit breakpoint 1: recursive_next.lo:16
+Stopped: recursive_next.lo:4
+Breakpoint 4 at recursive_next.lo:7 (descend)
+Hit breakpoint 4: recursive_next.lo:7
+Stopped: recursive_next.lo:8
+depth = 2
+value = 11
+Hit breakpoint 2: recursive_next.lo:17
+Breakpoint 5 at recursive_next.lo:5 (descend)
+Hit breakpoint 5: recursive_next.lo:5
+depth = 0
+Hit breakpoint 3: recursive_next.lo:18
+Stopped: recursive_next.lo:4
+depth = 2
+Debuggee exited with code 39

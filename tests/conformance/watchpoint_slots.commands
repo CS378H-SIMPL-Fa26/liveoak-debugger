@@ -1,0 +1,20 @@
+break watchpoint_slots.lo:36
+run
+watch local
+watch box.a
+watch box.b
+watch box.c
+break watchpoint_slots.lo:37
+continue
+delete 4
+delete 6
+watch box.d
+continue
+continue
+continue
+continue
+delete 2
+delete 3
+delete 5
+delete 7
+continue

@@ -1,0 +1,10 @@
+break mutual_backtrace.lo:5
+break mutual_backtrace.lo:21
+run
+backtrace
+print n
+print tag
+continue
+backtrace
+info locals
+continue

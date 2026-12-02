@@ -1,0 +1,4 @@
+Breakpoint 1 at runtime_abort.lo:8 (main)
+Hit breakpoint 1: runtime_abort.lo:8
+count = -1
+Debuggee exited with code 120

@@ -1,0 +1,4 @@
+break runtime_abort.lo:8
+run
+print count
+continue

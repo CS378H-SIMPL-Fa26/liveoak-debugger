@@ -1,0 +1,8 @@
+Breakpoint 1 at typed_cycle.lo:24 (main)
+Hit breakpoint 1: typed_cycle.lo:24
+amount = -7
+flag = true
+message = "hello"
+missing = null
+node = Child@<heap> (peer = Child@<heap>)
+Debuggee exited with code 0

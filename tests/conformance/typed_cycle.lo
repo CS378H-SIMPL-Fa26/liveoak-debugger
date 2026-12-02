@@ -1,0 +1,26 @@
+class Node(Node peer;) [
+  Node() { peer = null; }
+] {
+  void link() { peer = this; }
+}
+
+class Child extends Node() [
+  Child() { super(); }
+] {}
+
+class Main() {
+  int main() {
+    int amount;
+    bool flag;
+    String message;
+    Node node;
+    Node missing;
+    amount = (~7);
+    flag = true;
+    message = "hello";
+    node = new Child();
+    node.link();
+    missing = null;
+    return 0;
+  }
+}

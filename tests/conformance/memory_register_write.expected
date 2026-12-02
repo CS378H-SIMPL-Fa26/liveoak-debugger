@@ -1,0 +1,8 @@
+Breakpoint 1 at memory_register_write.lo:16 (main)
+Breakpoint 2 at memory_register_write.lo:17 (main)
+Hit breakpoint 1: memory_register_write.lo:16
+box.count = 3
+box.count = -7
+Hit breakpoint 2: memory_register_write.lo:17
+result = -7
+$rax = 123456

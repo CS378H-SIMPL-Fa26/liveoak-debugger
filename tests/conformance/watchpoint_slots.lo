@@ -1,0 +1,44 @@
+class Box(int a; int b; int c; int d;) [
+  Box() {
+    a = 2;
+    b = 3;
+    c = 4;
+    d = 5;
+  }
+] {
+  void setA(int value) {
+    a = value;
+  }
+
+  void setB(int value) {
+    b = value;
+  }
+
+  void setC(int value) {
+    c = value;
+  }
+
+  void setD(int value) {
+    d = value;
+  }
+
+  int getD() {
+    return d;
+  }
+}
+
+class Main() {
+  int main() {
+    Box box;
+    int local;
+    box = new Box();
+    local = 1;
+    box.setA(2);
+    box.setB(30);
+    local = 10;
+    box.setA(20);
+    box.setC(40);
+    box.setD(50);
+    return (local + box.getD());
+  }
+}

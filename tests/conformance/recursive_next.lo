@@ -1,0 +1,21 @@
+class Main() {
+  int descend(int depth) {
+    int value;
+    if ((depth = 0)) {
+      return 10;
+    } else {
+      value = this.descend((depth - 1));
+      return (value + depth);
+    }
+  }
+
+  int main() {
+    int first;
+    int second;
+    int third;
+    first = this.descend(2);
+    second = this.descend(2);
+    third = this.descend(2);
+    return ((first + second) + third);
+  }
+}

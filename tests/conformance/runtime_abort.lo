@@ -1,0 +1,12 @@
+class Main() {
+  int main() {
+    String source;
+    String repeated;
+    int count;
+    source = "";
+    count = (~1);
+    repeated = (source * count);
+    out.print_string(repeated);
+    return 0;
+  }
+}

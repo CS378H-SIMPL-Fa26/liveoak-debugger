@@ -1,0 +1,23 @@
+class Box(int count;) [
+  Box(int initial) {
+    count = initial;
+  }
+] {
+  void bump() {
+    count = (count + 1);
+  }
+
+  int get() {
+    return count;
+  }
+}
+
+class Main() {
+  int main() {
+    Box box;
+    box = new Box(10);
+    box.bump();
+    box.bump();
+    return box.get();
+  }
+}

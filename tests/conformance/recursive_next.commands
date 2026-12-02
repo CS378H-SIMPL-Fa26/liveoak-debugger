@@ -1,0 +1,20 @@
+break recursive_next.lo:16
+break recursive_next.lo:17
+break recursive_next.lo:18
+run
+step
+break recursive_next.lo:7
+continue
+delete 4
+next
+print depth
+print value
+continue
+break recursive_next.lo:5
+next
+print depth
+delete 5
+continue
+step
+print depth
+continue
