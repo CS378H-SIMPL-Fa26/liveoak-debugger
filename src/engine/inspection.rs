@@ -4,7 +4,7 @@ use gimli::RegisterRule;
 use nix::errno::Errno;
 
 use crate::arch;
-use crate::command::{Expr, Literal};
+use crate::command::{BinOp, Expr, Literal};
 use crate::debug_info::DebugInfo;
 use crate::debug_info::subprograms::{Subprogram, Variable, VariableLocation};
 use crate::debug_info::types::{Field, Type, TypeId};
@@ -46,6 +46,12 @@ pub enum Error {
     NotWatchMemory,
     #[error("expected an address")]
     NotAddress,
+    #[error("expected an integer")]
+    NotInteger,
+    #[error("can only take the address of a name or field")]
+    NotLvalue,
+    #[error("pointer arithmetic needs a (char*) cast")]
+    PointerArithmetic,
     #[error("address is out of range")]
     AddressOverflow,
     #[error("cannot access memory at address {0:#x}")]
@@ -266,10 +272,45 @@ impl<'a, P: Process> Inspection<'a, P> {
             }
             Expr::Register(name) => Ok(Value::Int(self.register(name)? as i64)),
             Expr::Int(value) => Ok(Value::Int(*value)),
-            Expr::IntAt { base, offset } => {
-                let address = self.int_address(base, *offset)?;
+            Expr::IntAt(address) => {
+                let address = self.address(address)?;
                 self.values().read_int(address)
             }
+            // gdb shows a pointer; its address is the stable part of that.
+            Expr::AddressOf(_) | Expr::BytePointer(_) => Ok(Value::Int(self.address(expr)? as i64)),
+            Expr::Binary(_, left, _) if Self::byte_pointer(left) => {
+                Ok(Value::Int(self.address(expr)? as i64))
+            }
+            Expr::Binary(op, left, right) => {
+                let (left, right) = (self.integer(left)?, self.integer(right)?);
+                Ok(Value::Int(match op {
+                    BinOp::Add => left.wrapping_add(right),
+                    BinOp::Sub => left.wrapping_sub(right),
+                }))
+            }
+        }
+    }
+
+    /// Whether `expr` is a `(char*)` address, which `+` and `-` move by bytes.
+    fn byte_pointer(expr: &Expr) -> bool {
+        match expr {
+            Expr::BytePointer(_) => true,
+            Expr::Binary(_, left, _) => Self::byte_pointer(left),
+            _ => false,
+        }
+    }
+
+    /// `expr` as an operand of integer arithmetic. gdb would scale an
+    /// object or `int*` pointer by its target's size, so those are refused.
+    fn integer(&mut self, expr: &Expr) -> Result<i64> {
+        if matches!(expr, Expr::AddressOf(_)) {
+            return Err(Error::PointerArithmetic);
+        }
+        match self.evaluate(expr)? {
+            Value::Int(value) => Ok(value),
+            Value::Bool(value) => Ok(i64::from(value)),
+            Value::Object { .. } | Value::Str(_) => Err(Error::PointerArithmetic),
+            _ => Err(Error::NotInteger),
         }
     }
 
@@ -321,8 +362,12 @@ impl<'a, P: Process> Inspection<'a, P> {
                 let place = self.resolve(expr)?;
                 (place.address, self.values().ty(place)?)
             }
-            Expr::IntAt { base, offset } => (self.int_address(base, *offset)?, &Type::Int),
-            Expr::Register(_) | Expr::Int(_) => return Ok(None),
+            Expr::IntAt(address) => (self.address(address)?, &Type::Int),
+            Expr::Register(_)
+            | Expr::Int(_)
+            | Expr::AddressOf(_)
+            | Expr::BytePointer(_)
+            | Expr::Binary(..) => return Ok(None),
         }))
     }
 
@@ -428,18 +473,28 @@ impl<'a, P: Process> Inspection<'a, P> {
                     Type::Class { .. } => Err(Error::NotAddress),
                 }
             }
-            Expr::IntAt { base, offset } => {
-                let address = self.int_address(base, *offset)?;
+            Expr::IntAt(address) => {
+                let address = self.address(address)?;
                 Ok(i32::from_le_bytes(self.values().read(address)?) as u64)
             }
+            Expr::AddressOf(place) => Ok(self.memory(place)?.ok_or(Error::NotLvalue)?.0),
+            Expr::BytePointer(address) => self.address(address),
+            Expr::Binary(op, left, right) if Self::byte_pointer(left) => {
+                let base = self.address(left)?;
+                let offset = self.integer(right)?;
+                match op {
+                    BinOp::Add => base.checked_add_signed(offset),
+                    BinOp::Sub => offset
+                        .checked_neg()
+                        .and_then(|n| base.checked_add_signed(n)),
+                }
+                .ok_or(Error::AddressOverflow)
+            }
+            Expr::Binary(..) => match self.evaluate(expr)? {
+                Value::Int(value) => Ok(value as u64),
+                _ => Err(Error::NotAddress),
+            },
         }
-    }
-
-    /// The address of `*(int*)((char*)<base> + <offset>)`.
-    fn int_address(&mut self, base: &Expr, offset: i64) -> Result<u64> {
-        self.address(base)?
-            .checked_add_signed(offset)
-            .ok_or(Error::AddressOverflow)
     }
 
     fn values(&mut self) -> ValueReader<'_, 'a, P> {

@@ -525,6 +525,44 @@ fn examine_reads_the_int_at_the_value_of_its_operand() {
 }
 
 #[test]
+fn expressions_add_ints_and_offset_byte_addresses() {
+    let mut engine = inspecting();
+    assert_eq!(
+        transcript(
+            &mut engine,
+            concat!(
+                "print (count + 1)\n",
+                "print (count - 7)\n",
+                "x/1dw &count\n",
+                "x/1dw ((char*)object + 16)\n",
+                "x/1dw ((char*)object + 20 - 4)\n",
+                "print *(int*)((char*)this + 16)\n",
+            )
+        ),
+        concat!(
+            "(count + 1) = 6\n",
+            "(count - 7) = -2\n",
+            "&count = 5\n",
+            "((char*)object + 16) = -7\n",
+            "((char*)object + 20 - 4) = -7\n",
+            "*(int*)((char*)this + 16) = -7\n",
+        ),
+    );
+    for (command, expected) in [
+        ("print (object + 1)", inspection::Error::PointerArithmetic),
+        ("x/1dw (&count + 1)", inspection::Error::PointerArithmetic),
+        ("x/1dw &5", inspection::Error::NotLvalue),
+        ("print (none + 1)", inspection::Error::NotInteger),
+    ] {
+        assert_eq!(
+            set(&mut engine, command),
+            Err(Error::Inspection(expected)),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn prints_registers_and_signed_memory_values() {
     let mut engine = running([]);
     engine
@@ -852,21 +890,19 @@ fn invalid_assignments_leave_memory_and_registers_unchanged() {
 
 #[test]
 fn assignment_validates_direct_ast_input_and_address_overflow() {
-    use crate::command::{Expr, Expression, Literal};
+    use crate::command::{BinOp, Expr, Expression, Literal};
     for (destination, expected) in [
         (Expr::Int(5), inspection::Error::NotAssignable),
         (
-            Expr::IntAt {
-                base: Box::new(Expr::Int(-1)),
-                offset: 0,
-            },
+            Expr::IntAt(Box::new(Expr::Int(-1))),
             inspection::Error::AddressOverflow,
         ),
         (
-            Expr::IntAt {
-                base: Box::new(Expr::Int(-1)),
-                offset: 1,
-            },
+            Expr::IntAt(Box::new(Expr::Binary(
+                BinOp::Add,
+                Box::new(Expr::BytePointer(Box::new(Expr::Int(-1)))),
+                Box::new(Expr::Int(1)),
+            ))),
             inspection::Error::AddressOverflow,
         ),
     ] {
