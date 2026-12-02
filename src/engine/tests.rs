@@ -1156,8 +1156,8 @@ fn simultaneous_changes_report_in_id_order_after_slot_reuse() {
     assert_eq!(
         transcript(&mut engine, "continue\n"),
         concat!(
-            "Hit watchpoint 2: this.score at a.lo:2\nOld value = -7\nNew value = 8\n",
-            "Hit watchpoint 3: *(int*)0x5110 at a.lo:2\nOld value = -7\nNew value = 8\n"
+            "Hit watchpoint 2: this.score at a.lo:3\nOld value = -7\nNew value = 8\n",
+            "Hit watchpoint 3: *(int*)0x5110 at a.lo:3\nOld value = -7\nNew value = 8\n"
         )
     );
     assert_eq!(engine.process.regs.rip, 0x1004);
@@ -1178,6 +1178,29 @@ fn simultaneous_changes_report_in_id_order_after_slot_reuse() {
 }
 
 #[test]
+fn a_store_by_the_runtime_reports_where_liveoak_code_resumes() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch object.peer").unwrap();
+    // The write barrier, a helper without a subprogram, called from line 2
+    // of `main` with a return address on that line.
+    engine.process.regs.rbp = 0x6e00;
+    pointer(&mut engine, 0x6e00, 0x7000);
+    pointer(&mut engine, 0x6e08, 0x1002);
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1028));
+    engine
+        .process
+        .effects
+        .push_back((1, vec![(0x5128, 0_u64.to_le_bytes().to_vec())]));
+    assert_eq!(
+        transcript(&mut engine, "continue\n"),
+        concat!(
+            "Hit watchpoint 1: object.peer at a.lo:2\n",
+            "Old value = Base@<heap> (score = 2, label = null)\nNew value = null\n",
+        )
+    );
+}
+
+#[test]
 fn a_watch_that_stops_at_a_breakpoint_reports_both() {
     let mut engine = inspecting();
     set(&mut engine, "watch count").unwrap();
@@ -1194,7 +1217,7 @@ fn a_watch_that_stops_at_a_breakpoint_reports_both() {
     assert_eq!(
         transcript(&mut engine, "continue\nstepi\n"),
         concat!(
-            "Hit watchpoint 1: count at a.lo:2\nOld value = 5\nNew value = 6\n",
+            "Hit watchpoint 1: count at a.lo:3\nOld value = 5\nNew value = 6\n",
             "Hit breakpoint 2: a.lo:3\n",
             "Stopped: a.lo:3\n"
         )
@@ -1569,7 +1592,7 @@ fn reference_snapshot_is_not_refreshed_in_internal_resume_loops() {
     assert_eq!(
         transcript(&mut engine, "continue\n"),
         concat!(
-            "Hit watchpoint 1: object.peer at a.lo:2\n",
+            "Hit watchpoint 1: object.peer at a.lo:3\n",
             "Old value = Base@<heap> (score = 7, label = null)\nNew value = null\n",
             "Hit breakpoint 2: a.lo:3\n",
         )

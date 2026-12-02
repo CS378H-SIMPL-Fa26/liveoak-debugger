@@ -225,6 +225,39 @@ impl<'a, P: Process> Inspection<'a, P> {
         Ok(frames)
     }
 
+    /// Where LiveOak code goes on from this stop: the pc itself inside a
+    /// method or constructor, otherwise the return address into the
+    /// youngest LiveOak frame, as when the runtime's GC write barrier has
+    /// made a field store.
+    pub fn resume_pc(&mut self) -> Result<u64> {
+        let mut regs = self.regs;
+        let mut resume = regs.rip;
+        while self.debug.subprograms.containing(regs.rip).is_none() {
+            if self.debug.subprograms.at(regs.rip).is_some() {
+                // The C entry point: no LiveOak code is left to return to.
+                return Err(Error::NoFrame);
+            }
+            let rules = self
+                .debug
+                .frames
+                .caller_rules(&regs)
+                .map_err(Error::Unwind)?;
+            if rules.cfa <= regs.rsp {
+                return Err(Error::NoFrame);
+            }
+            resume = self
+                .saved_register(&rules.rip, rules.cfa, regs.rip)?
+                .ok_or(Error::NoFrame)?;
+            regs.rbp = self
+                .saved_register(&rules.rbp, rules.cfa, regs.rbp)?
+                .unwrap_or_default();
+            regs.rsp = rules.cfa;
+            // The call instruction, which a return address may lie past.
+            regs.rip = resume.checked_sub(1).ok_or(Error::NoFrame)?;
+        }
+        Ok(resume)
+    }
+
     fn saved_register(
         &mut self,
         rule: &RegisterRule<usize>,

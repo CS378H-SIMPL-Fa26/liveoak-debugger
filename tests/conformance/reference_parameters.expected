@@ -2,10 +2,10 @@ Breakpoint 1 at reference_parameters.lo:7 (replace)
 Hit breakpoint 1: reference_parameters.lo:7
 Hardware watchpoint 2: p
 Hardware watchpoint 3: q
-Hit watchpoint 2: p at reference_parameters.lo:7
+Hit watchpoint 2: p at reference_parameters.lo:9
 Old value = Box@<heap>
 New value = Box@<heap>
-Hit watchpoint 2: p at reference_parameters.lo:9
+Hit watchpoint 2: p at reference_parameters.lo:10
 Old value = Box@<heap>
 New value = null
 Debuggee exited with code 0

@@ -448,15 +448,17 @@ impl<P: Process> Engine<P> {
     /// The transcript event for where the debuggee stopped.
     fn report(&mut self, result: AdvanceResult) -> Result<Vec<Event>> {
         if !result.changes.is_empty() {
-            // A data trap leaves RIP after the store. Its preceding byte is
-            // inside the writing instruction. A breakpoint uses the actual RIP.
+            // A data trap stops after the store; like gdb, report the line
+            // there, which a store that ends a statement leaves for the next.
+            // A store the runtime made for LiveOak code reports where that
+            // code resumes. A breakpoint there is reported too, after them.
             let pc = self.process.regs()?.rip;
-            let write_pc = pc.checked_sub(1).ok_or(Error::NoLineInfo(pc))?;
+            let resume = self.inspect()?.resume_pc()?;
             let write_loc = self
                 .debug
                 .lines
-                .line_of(write_pc)
-                .ok_or(Error::NoLineInfo(write_pc))?;
+                .line_of(resume)
+                .ok_or(Error::NoLineInfo(resume))?;
             let mut events: Vec<Event> = result
                 .changes
                 .into_iter()
