@@ -419,8 +419,8 @@ fn backtrace_lists_liveoak_frames_down_to_the_c_entry_point() {
     assert_eq!(
         transcript(&mut unwinding(), "backtrace\n"),
         concat!(
-            "#0   bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
-            "#1   main (n=3) at a.lo:3\n",
+            "#0  bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
+            "#1  main (n=3) at a.lo:3\n",
         ),
     );
 }
@@ -437,8 +437,8 @@ fn backtrace_stops_at_a_caller_below_its_callee() {
     assert_eq!(
         transcript(&mut engine, "backtrace\n"),
         concat!(
-            "#0   bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
-            "#1   main (n=3) at a.lo:3\n",
+            "#0  bump (k=-4, text=<heap>, none=null, ok=false) at a.lo:6\n",
+            "#1  main (n=3) at a.lo:3\n",
         ),
     );
 }
