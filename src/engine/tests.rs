@@ -1557,10 +1557,7 @@ fn unreadable_pointees_report_changes_but_unreadable_slots_are_atomic_errors() {
             .is_err()
     );
     assert_eq!(engine.watches.records[0].value, Value::Null);
-    assert_eq!(
-        engine.watches.records[0].comparison,
-        inspection::Comparison::Pointer(0)
-    );
+    assert_eq!(engine.watches.records[0].bits, 0);
     assert!(set(&mut engine, "set var count = 1").is_err());
     assert_eq!(engine.watches.records[0].value, Value::Null);
     engine.process.fail_read = Some(CFA - 64);

@@ -84,16 +84,12 @@ pub(crate) enum MemoryKind {
     Reference,
 }
 
-/// Comparison identity is independent of the printable snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Comparison {
-    Scalar(Value),
-    Pointer(u64),
-}
-
+/// A watched slot as read: its bits, which a write must change to be
+/// reported (a reference is compared by pointer, whatever it points to), and
+/// how it prints.
 #[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
-    pub comparison: Comparison,
+    pub bits: u64,
     pub value: Value,
 }
 
@@ -112,26 +108,19 @@ impl MemoryLocation {
         process
             .read_mem(self.address, &mut bytes[..self.width()])
             .map_err(|_| Error::Memory(self.address))?;
+        let mut bits = u64::from_le_bytes(bytes);
         let value = match self.kind {
-            MemoryKind::Int => Value::Int(i64::from(i32::from_le_bytes(
-                bytes[..4].try_into().unwrap(),
-            ))),
-            MemoryKind::Bool => Value::Bool(bytes[0] != 0),
-            MemoryKind::Reference => {
-                let pointer = u64::from_le_bytes(bytes);
-                let value = ValueReader { process, debug }
-                    .read_reference(pointer)
-                    .unwrap_or_else(|_| Value::Unavailable("reference cannot be rendered".into()));
-                return Ok(Snapshot {
-                    comparison: Comparison::Pointer(pointer),
-                    value,
-                });
+            MemoryKind::Int => Value::Int(i64::from(bits as u32 as i32)),
+            MemoryKind::Bool => {
+                // Any nonzero byte is the same true.
+                bits = u64::from(bits != 0);
+                Value::Bool(bits != 0)
             }
+            MemoryKind::Reference => ValueReader { process, debug }
+                .read_reference(bits)
+                .unwrap_or_else(|_| Value::Unavailable("reference cannot be rendered".into())),
         };
-        Ok(Snapshot {
-            comparison: Comparison::Scalar(value.clone()),
-            value,
-        })
+        Ok(Snapshot { bits, value })
     }
 }
 

@@ -25,7 +25,7 @@ pub(super) struct Watch {
     pub expression: String,
     pub location: MemoryLocation,
     pub value: Value,
-    pub comparison: inspection::Comparison,
+    pub bits: u64,
     pub slot: usize,
 }
 
@@ -65,7 +65,7 @@ impl Watchpoints {
             number,
             expression,
             location,
-            comparison: value.comparison,
+            bits: value.bits,
             value: value.value,
             slot,
         });
@@ -108,7 +108,7 @@ impl Watchpoints {
             .map(|w| w.location.read(process, debug))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for (watch, value) in self.records.iter_mut().zip(values) {
-            watch.comparison = value.comparison;
+            watch.bits = value.bits;
             watch.value = value.value;
         }
         Ok(())
@@ -134,9 +134,9 @@ impl Watchpoints {
             .iter_mut()
             .filter(|watch| hit(watch))
             .zip(values)
-            .filter(|(watch, value)| watch.comparison != value.comparison)
+            .filter(|(watch, value)| watch.bits != value.bits)
             .map(|(watch, value)| {
-                watch.comparison = value.comparison;
+                watch.bits = value.bits;
                 Change {
                     number: watch.number,
                     expression: watch.expression.clone(),
