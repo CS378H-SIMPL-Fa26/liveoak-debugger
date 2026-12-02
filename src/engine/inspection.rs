@@ -42,8 +42,8 @@ pub enum Error {
     ReferenceAssignment,
     #[error("expected an object reference")]
     NotReference,
-    #[error("watch requires integer or boolean memory")]
-    NotScalarMemory,
+    #[error("watch requires integer, boolean or reference memory")]
+    NotWatchMemory,
     #[error("expected an address")]
     NotAddress,
     #[error("address is out of range")]
@@ -64,36 +64,72 @@ struct Place {
     ty: TypeId,
 }
 
-/// A resolved scalar home, independent of the currently selected frame.
+/// A resolved memory home, independent of the currently selected frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ScalarLocation {
+pub(crate) struct MemoryLocation {
     pub address: u64,
-    pub kind: ScalarKind,
+    pub kind: MemoryKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScalarKind {
+pub(crate) enum MemoryKind {
     Int,
     Bool,
+    Reference,
 }
 
-impl ScalarLocation {
+/// Comparison identity is independent of the printable snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    Scalar(Value),
+    Pointer(u64),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Snapshot {
+    pub comparison: Comparison,
+    pub value: Value,
+}
+
+impl MemoryLocation {
     pub fn width(self) -> usize {
         match self.kind {
-            ScalarKind::Int => 4,
-            ScalarKind::Bool => 1,
+            MemoryKind::Int => 4,
+            MemoryKind::Bool => 1,
+            MemoryKind::Reference => 8,
         }
     }
 
-    pub fn read(self, process: &mut impl Process) -> Result<Value> {
+    pub fn read(self, process: &mut impl Process, debug: &DebugInfo) -> Result<Snapshot> {
         add(self.address, self.width() as u64)?;
-        let mut bytes = [0; 4];
+        let mut bytes = [0; 8];
         process
             .read_mem(self.address, &mut bytes[..self.width()])
             .map_err(|_| Error::Memory(self.address))?;
-        Ok(match self.kind {
-            ScalarKind::Int => Value::Int(i64::from(i32::from_le_bytes(bytes))),
-            ScalarKind::Bool => Value::Bool(bytes[0] != 0),
+        let value = match self.kind {
+            MemoryKind::Int => Value::Int(i64::from(i32::from_le_bytes(
+                bytes[..4].try_into().unwrap(),
+            ))),
+            MemoryKind::Bool => Value::Bool(bytes[0] != 0),
+            MemoryKind::Reference => {
+                let pointer = u64::from_le_bytes(bytes);
+                // Rendering needs types and memory, but no current frame or registers.
+                let value = Inspection {
+                    process,
+                    debug,
+                    regs: Regs::default(),
+                }
+                .read_reference(pointer)
+                .unwrap_or_else(|_| Value::Unavailable("reference cannot be rendered".into()));
+                return Ok(Snapshot {
+                    comparison: Comparison::Pointer(pointer),
+                    value,
+                });
+            }
+        };
+        Ok(Snapshot {
+            comparison: Comparison::Scalar(value.clone()),
+            value,
         })
     }
 }
@@ -242,14 +278,15 @@ impl<'a, P: Process> Inspection<'a, P> {
         }
     }
 
-    pub fn scalar_location(&mut self, expr: &Expr) -> Result<ScalarLocation> {
-        let (address, ty) = self.memory(expr)?.ok_or(Error::NotScalarMemory)?;
+    pub fn memory_location(&mut self, expr: &Expr) -> Result<MemoryLocation> {
+        let (address, ty) = self.memory(expr)?.ok_or(Error::NotWatchMemory)?;
         let kind = match ty {
-            Type::Int => ScalarKind::Int,
-            Type::Bool => ScalarKind::Bool,
-            Type::Reference | Type::Class { .. } => return Err(Error::NotScalarMemory),
+            Type::Int => MemoryKind::Int,
+            Type::Bool => MemoryKind::Bool,
+            Type::Reference => MemoryKind::Reference,
+            Type::Class { .. } => return Err(Error::NotWatchMemory),
         };
-        Ok(ScalarLocation { address, kind })
+        Ok(MemoryLocation { address, kind })
     }
 
     /// `x/1dw`: the int at the address that `expr`'s value is, as gdb takes
@@ -423,11 +460,20 @@ impl<'a, P: Process> Inspection<'a, P> {
     /// What `place` holds, as `print` and `info locals` show it: an object
     /// with its fields, and a String by its contents.
     fn read_value(&mut self, place: Place) -> Result<Value> {
-        let class = match self.read_field(place)? {
-            Value::Ref { class } => class,
-            value => return Ok(value),
-        };
-        let object = self.read_pointer(place.address)?;
+        if matches!(self.ty(place)?, Type::Reference) {
+            let object = self.read_pointer(place.address)?;
+            self.read_reference(object)
+        } else {
+            self.read_field(place)
+        }
+    }
+
+    /// Render a captured pointer as an expression result, not as a nested field.
+    fn read_reference(&mut self, object: u64) -> Result<Value> {
+        if object == 0 {
+            return Ok(Value::Null);
+        }
+        let class = self.class_name(object)?;
         if class == "String" {
             let len = self.read_len_at(object, STRING_LEN)?;
             return Ok(Value::Str(self.read_text(add(object, STRING_DATA)?, len)?));

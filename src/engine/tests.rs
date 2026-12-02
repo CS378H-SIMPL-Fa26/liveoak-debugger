@@ -899,7 +899,7 @@ fn assignment_requires_a_running_debuggee() {
 }
 
 #[test]
-fn scalar_locations_retain_addresses_and_types_across_frames() {
+fn memory_locations_retain_addresses_and_types_across_frames() {
     let mut engine = inspecting();
     for (expr, address, value) in [
         ("count", CFA - 32, Value::Int(5)),
@@ -912,20 +912,26 @@ fn scalar_locations_retain_addresses_and_types_across_frames() {
         let location = engine
             .inspect()
             .unwrap()
-            .scalar_location(&parse_expression(expr).unwrap().expr)
+            .memory_location(&parse_expression(expr).unwrap().expr)
             .unwrap();
         assert_eq!(location.address, address);
         engine.process.regs.rip = 0x2000;
-        assert_eq!(location.read(&mut engine.process).unwrap(), value);
+        assert_eq!(
+            location
+                .read(&mut engine.process, &engine.debug)
+                .unwrap()
+                .value,
+            value
+        );
         engine.process.regs.rip = 0x1004;
     }
-    for expr in ["object", "text", "$rax"] {
+    for expr in ["$rax", "$rbx"] {
         assert_eq!(
             engine
                 .inspect()
                 .unwrap()
-                .scalar_location(&parse_expression(expr).unwrap().expr),
-            Err(inspection::Error::NotScalarMemory)
+                .memory_location(&parse_expression(expr).unwrap().expr),
+            Err(inspection::Error::NotWatchMemory)
         );
     }
 }
@@ -934,31 +940,55 @@ fn scalar_locations_retain_addresses_and_types_across_frames() {
 fn watches_validate_alignment_and_reuse_freed_slots() {
     let mut engine = inspecting();
     let mut watches = watchpoints::Watchpoints::default();
-    let location = inspection::ScalarLocation {
+    let location = inspection::MemoryLocation {
         address: 0x5110,
-        kind: inspection::ScalarKind::Int,
+        kind: inspection::MemoryKind::Int,
     };
     for id in 1..=4 {
         watches
-            .add(&mut engine.process, id, "watch".into(), location)
+            .add(
+                &mut engine.process,
+                &engine.debug,
+                id,
+                "watch".into(),
+                location,
+            )
             .unwrap();
     }
     assert!(matches!(
-        watches.add(&mut engine.process, 5, "full".into(), location),
+        watches.add(
+            &mut engine.process,
+            &engine.debug,
+            5,
+            "full".into(),
+            location
+        ),
         Err(watchpoints::Error::Capacity)
     ));
     watches.delete(&mut engine.process, 1, false).unwrap();
     watches
-        .add(&mut engine.process, 5, "reuse".into(), location)
+        .add(
+            &mut engine.process,
+            &engine.debug,
+            5,
+            "reuse".into(),
+            location,
+        )
         .unwrap();
     assert_eq!(watches.records.last().unwrap().slot, 0);
-    let unaligned = inspection::ScalarLocation {
+    let unaligned = inspection::MemoryLocation {
         address: 0x5111,
         ..location
     };
     watches.delete(&mut engine.process, 5, false).unwrap();
     assert!(matches!(
-        watches.add(&mut engine.process, 6, "bad".into(), unaligned),
+        watches.add(
+            &mut engine.process,
+            &engine.debug,
+            6,
+            "bad".into(),
+            unaligned
+        ),
         Err(watchpoints::Error::Alignment(4))
     ));
     assert_eq!(watches.records.len(), 3);
@@ -1031,11 +1061,11 @@ fn unchanged_watch_continues_but_completes_requested_steps() {
 }
 
 #[test]
-fn set_var_refreshes_watched_values() {
+fn set_var_defers_baseline_refresh_until_execution() {
     let mut engine = inspecting();
     set(&mut engine, "watch count").unwrap();
     set(&mut engine, "set var count = 9").unwrap();
-    assert_eq!(engine.watches.records[0].value, Value::Int(9));
+    assert_eq!(engine.watches.records[0].value, Value::Int(5));
     assert!(transcript(&mut engine, "set var count = 9\n").is_empty());
 }
 
@@ -1202,7 +1232,7 @@ fn next_reports_a_watch_inside_its_temporary_return_breakpoint_path() {
 #[test]
 fn command_rejections_and_address_install_failure_leave_no_logical_watch() {
     let mut engine = inspecting();
-    for expr in ["object", "text", "$rax", "*(int*)0x5111", "*(int*)0"] {
+    for expr in ["$rax", "*(int*)0x5111", "*(int*)0"] {
         assert!(set(&mut engine, &format!("watch {expr}")).is_err());
         assert!(engine.watches.records.is_empty());
         assert_eq!(engine.next_number, 1);
@@ -1249,13 +1279,17 @@ fn boolean_watches_compare_values() {
     assert!(
         engine
             .watches
-            .hits(&mut engine.process, 1)
+            .hits(&mut engine.process, &engine.debug, 1)
             .unwrap()
             .is_empty()
     );
     engine.process.write_mem(CFA - 33, &[0]).unwrap();
     assert_eq!(
-        engine.watches.hits(&mut engine.process, 1).unwrap().len(),
+        engine
+            .watches
+            .hits(&mut engine.process, &engine.debug, 1)
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -1266,7 +1300,266 @@ fn refresh_is_atomic_across_all_active_baselines() {
     set(&mut engine, "watch count").unwrap();
     set(&mut engine, "watch flag").unwrap();
     engine.process.fail_read = Some(CFA - 33);
-    assert!(set(&mut engine, "set var count = 12").is_err());
+    set(&mut engine, "set var count = 12").unwrap();
+    assert!(set(&mut engine, "continue").is_err());
+    assert_eq!(engine.process.resumes, 0);
     assert_eq!(engine.watches.records[0].value, Value::Int(5));
     assert_eq!(engine.watches.records[1].value, Value::Bool(true));
+}
+
+fn pointer(engine: &mut Engine<Scripted>, address: u64, value: u64) {
+    engine
+        .process
+        .write_mem(address, &value.to_le_bytes())
+        .unwrap();
+}
+
+fn watch_hits(engine: &mut Engine<Scripted>, status: u64) -> Vec<watchpoints::Change> {
+    engine
+        .watches
+        .hits(&mut engine.process, &engine.debug, status)
+        .unwrap()
+}
+
+#[test]
+fn reference_locations_cover_locals_parameters_globals_and_nested_fields() {
+    let mut engine = inspecting();
+    for (expr, address) in [
+        ("object", CFA - 56),
+        ("text", CFA - 48),
+        ("this", CFA - 24),
+        ("out", 0x5300),
+        ("object.peer", 0x5128),
+        ("object.peer.label", 0x5218),
+    ] {
+        let location = engine
+            .inspect()
+            .unwrap()
+            .memory_location(&parse_expression(expr).unwrap().expr)
+            .unwrap();
+        assert_eq!(location.address, address);
+        assert_eq!(location.kind, inspection::MemoryKind::Reference);
+        assert_eq!(location.width(), 8);
+        let expected = engine
+            .inspect()
+            .unwrap()
+            .evaluate(&parse_expression(expr).unwrap().expr)
+            .unwrap();
+        engine.process.regs.rip = 0x2000;
+        assert_eq!(
+            location
+                .read(&mut engine.process, &engine.debug)
+                .unwrap()
+                .value,
+            expected
+        );
+        engine.process.regs.rip = 0x1004;
+    }
+    // A String parameter uses the same location and full expression rendering.
+    let mut engine = unwinding();
+    set(&mut engine, "watch text").unwrap();
+    assert_eq!(engine.watches.records[0].value, Value::Str("hi\n".into()));
+}
+
+#[test]
+fn references_compare_identity_and_keep_old_rendered_snapshots() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch none").unwrap();
+    pointer(&mut engine, CFA - 64, 0x5200);
+    let first = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(first.old, Value::Null);
+    assert_eq!(
+        first.new,
+        Value::Object {
+            class: "Base".into(),
+            fields: vec![
+                ("score".into(), Value::Int(2)),
+                ("label".into(), Value::Null),
+            ]
+        }
+    );
+    // A distinct Base with identical fields must still report.
+    pointer(&mut engine, 0x5500, 0x6200);
+    engine
+        .process
+        .write_mem(0x5510, &2_i32.to_le_bytes())
+        .unwrap();
+    pointer(&mut engine, 0x5518, 0);
+    pointer(&mut engine, CFA - 64, 0x5500);
+    let identical = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(identical.old, identical.new);
+    assert_eq!(identical.old, first.new);
+    // Pointee mutation and rewriting the same pointer are not changes.
+    engine
+        .process
+        .write_mem(0x5510, &99_i32.to_le_bytes())
+        .unwrap();
+    assert!(watch_hits(&mut engine, 0).is_empty());
+    pointer(&mut engine, CFA - 64, 0x5500);
+    assert!(watch_hits(&mut engine, 1).is_empty());
+    // Old rendering is retained even when the old object becomes unreadable.
+    engine.process.fail_read = Some(0x5500);
+    pointer(&mut engine, CFA - 64, 0);
+    let last = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(last.old, first.new);
+    assert_eq!(last.new, Value::Null);
+}
+
+#[test]
+fn strings_compare_pointers_even_when_text_matches() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch text").unwrap();
+    pointer(&mut engine, 0x5500, 0x6000);
+    engine
+        .process
+        .write_mem(0x5510, &3_u32.to_le_bytes())
+        .unwrap();
+    engine.process.write_mem(0x5514, b"hi\n").unwrap();
+    pointer(&mut engine, CFA - 48, 0x5500);
+    let change = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(change.old, Value::Str("hi\n".into()));
+    assert_eq!(change.new, change.old);
+    engine.process.write_mem(0x5514, b"bye").unwrap();
+    assert!(watch_hits(&mut engine, 1).is_empty());
+    pointer(&mut engine, CFA - 48, 0);
+    let change = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(change.old, Value::Str("hi\n".into()));
+    assert_eq!(change.new, Value::Null);
+}
+
+#[test]
+fn nested_reference_watch_keeps_its_original_slot() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch object.peer.label").unwrap();
+    pointer(&mut engine, 0x5128, 0); // Break the intermediate chain.
+    pointer(&mut engine, CFA - 56, 0);
+    assert_eq!(engine.watches.records[0].location.address, 0x5218);
+    pointer(&mut engine, 0x5218, 0x5000);
+    let change = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(change.old, Value::Null);
+    assert_eq!(change.new, Value::Str("hi\n".into()));
+}
+
+#[test]
+fn reference_slots_use_eight_bytes_and_share_capacity_and_id_order() {
+    let mut engine = inspecting();
+    transcript(
+        &mut engine,
+        "watch count\nwatch object\nwatch object.peer\nwatch text\n",
+    );
+    for slot in 1..4 {
+        assert_eq!(
+            (engine.process.debug_regs[7] >> (16 + slot * 4)) & 15,
+            0b1001
+        );
+    }
+    assert!(matches!(
+        set(&mut engine, "watch none"),
+        Err(Error::Watch(watchpoints::Error::Capacity))
+    ));
+    set(&mut engine, "delete 1").unwrap();
+    set(&mut engine, "watch object").unwrap();
+    assert_eq!(engine.watches.records[3].slot, 0);
+    pointer(&mut engine, CFA - 56, 0);
+    let changes = watch_hits(&mut engine, 0b11);
+    assert_eq!(changes.iter().map(|c| c.number).collect::<Vec<_>>(), [2, 5]);
+    set(&mut engine, "delete 5").unwrap();
+    let bad = inspection::MemoryLocation {
+        address: 0x5214,
+        kind: inspection::MemoryKind::Reference,
+    };
+    assert_eq!(
+        engine
+            .watches
+            .add(&mut engine.process, &engine.debug, 6, "bad".into(), bad),
+        Err(watchpoints::Error::Alignment(8))
+    );
+    assert_eq!(engine.watches.records.len(), 3);
+}
+
+#[test]
+fn unreadable_pointees_report_changes_but_unreadable_slots_are_atomic_errors() {
+    let mut engine = inspecting();
+    pointer(&mut engine, CFA - 64, 1);
+    set(&mut engine, "watch none").unwrap();
+    let unavailable = Value::Unavailable("reference cannot be rendered".into());
+    assert_eq!(engine.watches.records[0].value, unavailable);
+    pointer(&mut engine, CFA - 64, 2);
+    let change = watch_hits(&mut engine, 1).remove(0);
+    assert_eq!(change.old, unavailable);
+    assert_eq!(change.new, unavailable);
+    pointer(&mut engine, CFA - 64, 0);
+    assert_eq!(watch_hits(&mut engine, 1)[0].new, Value::Null);
+    set(&mut engine, "watch count").unwrap();
+    pointer(&mut engine, CFA - 64, 0x5200);
+    engine.process.fail_read = Some(CFA - 32);
+    assert!(
+        engine
+            .watches
+            .hits(&mut engine.process, &engine.debug, 3)
+            .is_err()
+    );
+    assert_eq!(engine.watches.records[0].value, Value::Null);
+    assert_eq!(
+        engine.watches.records[0].comparison,
+        inspection::Comparison::Pointer(0)
+    );
+    for command in ["continue", "step", "stepi", "next"] {
+        assert!(set(&mut engine, command).is_err());
+        assert_eq!(engine.process.resumes, 0);
+        assert_eq!(engine.watches.records[0].value, Value::Null);
+    }
+    engine.process.fail_read = Some(CFA - 64);
+    set(&mut engine, "delete 1").unwrap();
+    assert!(set(&mut engine, "watch none").is_err());
+    assert_eq!(engine.next_number, 3);
+}
+
+#[test]
+fn reference_snapshot_is_not_refreshed_in_internal_resume_loops() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch object.peer").unwrap();
+    // Debugger edits are included at the next user execution boundary.
+    set(&mut engine, "set var object.peer.score = 7").unwrap();
+    engine
+        .process
+        .stops
+        .extend([(Stop::HardwareTrap, 0x1002), (Stop::HardwareTrap, 0x1004)]);
+    engine.process.effects.extend([
+        (1, vec![(0x5210, 99_i32.to_le_bytes().to_vec())]),
+        (1, vec![(0x5128, 0_u64.to_le_bytes().to_vec())]),
+    ]);
+    set(&mut engine, "break a.lo:3").unwrap();
+    assert_eq!(
+        transcript(&mut engine, "continue\n"),
+        concat!(
+            "Hit watchpoint 1: object.peer at a.lo:2\n",
+            "Old value = Base@<heap> (score = 7, label = null)\nNew value = null\n",
+            "Hit breakpoint 2: a.lo:3\n",
+        )
+    );
+    assert_eq!(engine.process.resumes, 2);
+    assert_eq!(engine.process.regs.rip, 0x1004);
+}
+
+#[test]
+fn mixed_scalar_and_reference_hits_keep_order_and_snapshots() {
+    let mut engine = inspecting();
+    transcript(&mut engine, "watch count\nwatch none\n");
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1008));
+    engine.process.effects.push_back((
+        3,
+        vec![
+            (CFA - 32, 6_i32.to_le_bytes().to_vec()),
+            (CFA - 64, 0x5200_u64.to_le_bytes().to_vec()),
+        ],
+    ));
+    assert_eq!(
+        transcript(&mut engine, "continue\n"),
+        concat!(
+            "Hit watchpoint 1: count at a.lo:3\nOld value = 5\nNew value = 6\n",
+            "Hit watchpoint 2: none at a.lo:3\nOld value = null\n",
+            "New value = Base@<heap> (score = 2, label = null)\n",
+        )
+    );
 }

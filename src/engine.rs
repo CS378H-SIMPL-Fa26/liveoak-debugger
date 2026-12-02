@@ -131,6 +131,22 @@ impl<P: Process> Engine<P> {
 
     /// Executes one command and returns what it reports, in order.
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
+        // Exactly once per user execution command, before any internal resume loop.
+        if matches!(
+            command,
+            Command::Run
+                | Command::Continue
+                | Command::StepInstruction
+                | Command::Step
+                | Command::Next
+        ) {
+            if matches!(command, Command::Run) {
+                self.require_loaded()?;
+            } else {
+                self.require_running()?;
+            }
+            self.watches.refresh(&mut self.process, &self.debug)?;
+        }
         match command {
             Command::StepInstruction => self.step_instruction(),
             Command::Step => self.step_source(StepKind::Into),
@@ -157,10 +173,15 @@ impl<P: Process> Engine<P> {
                 Ok(vec![])
             }
             Command::Watch(expression) => {
-                let location = self.inspect()?.scalar_location(&expression.expr)?;
+                let location = self.inspect()?.memory_location(&expression.expr)?;
                 let number = self.next_number;
-                self.watches
-                    .add(&mut self.process, number, expression.text.clone(), location)?;
+                self.watches.add(
+                    &mut self.process,
+                    &self.debug,
+                    number,
+                    expression.text.clone(),
+                    location,
+                )?;
                 self.next_number += 1;
                 Ok(vec![Event::WatchpointSet {
                     n: number,
@@ -179,9 +200,6 @@ impl<P: Process> Engine<P> {
             }]),
             Command::SetVar { lvalue, value } => {
                 self.inspect()?.assign(&lvalue.expr, *value)?;
-                // As in gdb, a debugger write is not a hit; the watch compares
-                // later writes against the value it wrote.
-                self.watches.refresh(&mut self.process)?;
                 Ok(vec![])
             }
         }
@@ -298,7 +316,7 @@ impl<P: Process> Engine<P> {
         if matches!(stop, Stop::HardwareTrap | Stop::SingleStep) && !self.watches.records.is_empty()
         {
             let status = self.process.debug_reg(arch::DR_STATUS)?;
-            result.changes = self.watches.hits(&mut self.process, status)?;
+            result.changes = self.watches.hits(&mut self.process, &self.debug, status)?;
             result.unchanged_watch = stop == Stop::HardwareTrap && result.changes.is_empty();
         }
         Ok(result)
