@@ -1097,11 +1097,11 @@ fn unchanged_watch_continues_but_completes_requested_steps() {
 }
 
 #[test]
-fn set_var_defers_baseline_refresh_until_execution() {
+fn set_var_refreshes_watched_values() {
     let mut engine = inspecting();
     set(&mut engine, "watch count").unwrap();
     set(&mut engine, "set var count = 9").unwrap();
-    assert_eq!(engine.watches.records[0].value, Value::Int(5));
+    assert_eq!(engine.watches.records[0].value, Value::Int(9));
     assert!(transcript(&mut engine, "set var count = 9\n").is_empty());
 }
 
@@ -1359,9 +1359,7 @@ fn refresh_is_atomic_across_all_active_baselines() {
     set(&mut engine, "watch count").unwrap();
     set(&mut engine, "watch flag").unwrap();
     engine.process.fail_read = Some(CFA - 33);
-    set(&mut engine, "set var count = 12").unwrap();
-    assert!(set(&mut engine, "continue").is_err());
-    assert_eq!(engine.process.resumes, 0);
+    assert!(set(&mut engine, "set var count = 12").is_err());
     assert_eq!(engine.watches.records[0].value, Value::Int(5));
     assert_eq!(engine.watches.records[1].value, Value::Bool(true));
 }
@@ -1563,11 +1561,8 @@ fn unreadable_pointees_report_changes_but_unreadable_slots_are_atomic_errors() {
         engine.watches.records[0].comparison,
         inspection::Comparison::Pointer(0)
     );
-    for command in ["continue", "step", "stepi", "next"] {
-        assert!(set(&mut engine, command).is_err());
-        assert_eq!(engine.process.resumes, 0);
-        assert_eq!(engine.watches.records[0].value, Value::Null);
-    }
+    assert!(set(&mut engine, "set var count = 1").is_err());
+    assert_eq!(engine.watches.records[0].value, Value::Null);
     engine.process.fail_read = Some(CFA - 64);
     set(&mut engine, "delete 1").unwrap();
     assert!(set(&mut engine, "watch none").is_err());
@@ -1578,7 +1573,7 @@ fn unreadable_pointees_report_changes_but_unreadable_slots_are_atomic_errors() {
 fn reference_snapshot_is_not_refreshed_in_internal_resume_loops() {
     let mut engine = inspecting();
     set(&mut engine, "watch object.peer").unwrap();
-    // Debugger edits are included at the next user execution boundary.
+    // A debugger edit to the pointee refreshes its snapshot.
     set(&mut engine, "set var object.peer.score = 7").unwrap();
     engine
         .process
@@ -1599,6 +1594,34 @@ fn reference_snapshot_is_not_refreshed_in_internal_resume_loops() {
     );
     assert_eq!(engine.process.resumes, 2);
     assert_eq!(engine.process.regs.rip, 0x1004);
+}
+
+#[test]
+fn a_reference_snapshot_survives_stops_until_the_pointer_changes() {
+    let mut engine = inspecting();
+    set(&mut engine, "watch object.peer").unwrap();
+    set(&mut engine, "break a.lo:3").unwrap();
+    engine.process.regs.rip = 0x1000;
+    // The pointee changes before the breakpoint, then the pointer after
+    // the step over it.
+    engine.process.stops.extend([
+        (Stop::SoftwareBreakpoint, 0x1005),
+        (Stop::SingleStep, 0x1006),
+        (Stop::HardwareTrap, 0x1008),
+    ]);
+    engine.process.effects.extend([
+        (0, vec![(0x5210, 99_i32.to_le_bytes().to_vec())]),
+        (0, vec![]),
+        (1, vec![(0x5128, 0_u64.to_le_bytes().to_vec())]),
+    ]);
+    assert_eq!(
+        transcript(&mut engine, "continue\ncontinue\n"),
+        concat!(
+            "Hit breakpoint 2: a.lo:3\n",
+            "Hit watchpoint 1: object.peer at a.lo:3\n",
+            "Old value = Base@<heap> (score = 2, label = null)\nNew value = null\n",
+        )
+    );
 }
 
 #[test]

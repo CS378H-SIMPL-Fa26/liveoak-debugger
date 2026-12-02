@@ -131,22 +131,6 @@ impl<P: Process> Engine<P> {
 
     /// Executes one command and returns what it reports, in order.
     pub fn execute(&mut self, command: &Command) -> Result<Vec<Event>> {
-        // Exactly once per user execution command, before any internal resume loop.
-        if matches!(
-            command,
-            Command::Run
-                | Command::Continue
-                | Command::StepInstruction
-                | Command::Step
-                | Command::Next
-        ) {
-            if matches!(command, Command::Run) {
-                self.require_loaded()?;
-            } else {
-                self.require_running()?;
-            }
-            self.watches.refresh(&mut self.process, &self.debug)?;
-        }
         match command {
             Command::StepInstruction => self.step_instruction(),
             Command::Step => self.step_source(StepKind::Into),
@@ -200,6 +184,9 @@ impl<P: Process> Engine<P> {
             }]),
             Command::SetVar { lvalue, value } => {
                 self.inspect()?.assign(&lvalue.expr, *value)?;
+                // As in gdb, a debugger write is not a hit; the watches compare
+                // later writes against what it wrote, and show it as old.
+                self.watches.refresh(&mut self.process, &self.debug)?;
                 Ok(vec![])
             }
         }
