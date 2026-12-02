@@ -30,6 +30,8 @@ impl PtraceProcess {
     pub fn launch(program: &Path) -> io::Result<Self> {
         // A bare name would otherwise be looked up on PATH.
         let mut command = Command::new(std::fs::canonicalize(program)?);
+        // The transcript owns stdout; the debuggee's output goes to stderr.
+        command.stdout(io::stderr());
         // SAFETY: between fork and exec the hook only makes system calls.
         unsafe {
             command.pre_exec(|| {
