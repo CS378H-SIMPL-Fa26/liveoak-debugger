@@ -94,7 +94,7 @@ A hit names the line of the instruction after the store, as gdb does, so a store
 that ends a statement reports the next statement's line. A store the runtime makes
 for LiveOak code, such as a reference field written by the GC write barrier,
 reports the line LiveOak code returns to. A breakpoint on the same instruction is
-reported after the watches.
+reported too, and all of them in numbering order, as gdb does.
 
 Old and new values are snapshots, printed like `print`: null, an object's dynamic
 class and fields, or a String's contents. The old value is the one read when the

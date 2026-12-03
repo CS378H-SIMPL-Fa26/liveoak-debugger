@@ -438,7 +438,8 @@ impl<P: Process> Engine<P> {
             // A data trap stops after the store; like gdb, report the line
             // there, which a store that ends a statement leaves for the next.
             // A store the runtime made for LiveOak code reports where that
-            // code resumes. A breakpoint there is reported too, after them.
+            // code resumes. A breakpoint there is reported too; as gdb does,
+            // every point that fired is reported in numbering order.
             let pc = self.process.regs()?.rip;
             let resume = self.inspect()?.resume_pc()?;
             let write_loc = self
@@ -446,22 +447,26 @@ impl<P: Process> Engine<P> {
                 .lines
                 .line_of(resume)
                 .ok_or(Error::NoLineInfo(resume))?;
-            let mut events: Vec<Event> = result
+            let mut hits: Vec<(u32, Event)> = result
                 .changes
                 .into_iter()
-                .map(|change| Event::WatchpointHit {
-                    n: change.number,
-                    expr: change.expression,
-                    loc: write_loc.clone(),
-                    old: change.old,
-                    new: change.new,
+                .map(|change| {
+                    let hit = Event::WatchpointHit {
+                        n: change.number,
+                        expr: change.expression,
+                        loc: write_loc.clone(),
+                        old: change.old,
+                        new: change.new,
+                    };
+                    (change.number, hit)
                 })
                 .collect();
             if let Some(n) = self.breakpoints.user_at(pc) {
                 let loc = self.debug.lines.line_of(pc).ok_or(Error::NoLineInfo(pc))?;
-                events.push(Event::BreakpointHit { n, loc });
+                hits.push((n, Event::BreakpointHit { n, loc }));
             }
-            return Ok(events);
+            hits.sort_by_key(|(n, _)| *n);
+            return Ok(hits.into_iter().map(|(_, hit)| hit).collect());
         }
         Ok(vec![match result.stop {
             // A step or a trap; either way, a user breakpoint here is hit.
