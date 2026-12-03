@@ -1225,6 +1225,26 @@ fn a_watch_that_stops_at_a_breakpoint_reports_both() {
 }
 
 #[test]
+fn a_breakpoint_set_before_the_watch_is_reported_first() {
+    let mut engine = inspecting();
+    set(&mut engine, "break *0x1004").unwrap();
+    set(&mut engine, "watch count").unwrap();
+    engine.process.regs.rip = 0x1000;
+    engine.process.stops.push_back((Stop::HardwareTrap, 0x1004));
+    engine
+        .process
+        .effects
+        .push_back((1, vec![(CFA - 32, 6_i32.to_le_bytes().to_vec())]));
+    assert_eq!(
+        transcript(&mut engine, "continue\n"),
+        concat!(
+            "Hit breakpoint 1: a.lo:3\n",
+            "Hit watchpoint 2: count at a.lo:3\nOld value = 5\nNew value = 6\n",
+        )
+    );
+}
+
+#[test]
 fn changed_watches_interrupt_all_steps_and_use_debugger_edits_as_baseline() {
     for command in [
         Command::Continue,
